@@ -1,0 +1,62 @@
+[package]
+name = "trajectile"
+version = "0.1.0"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "test_window"
+
+[dependencies]
+# required dependencies
+bitflags = "2.4.0"
+bytemuck = { version = "1.0", features = ["derive"] }
+cfg-if = "1"
+cgmath = { version = "0.18", features = ["serde"] }
+derive_more = "0.99"
+env_logger = "0.10"
+futures = { version = "0.3", features = ["thread-pool"] }
+glyphon = "0.3.0"
+image = { version = "0.24", features = ["jpeg", "png"] }
+log = "0.4"
+num = "0.4"
+static_assertions = "1.1"
+thiserror = "1.0"
+wgpu = "0.16.3"
+winit = { version = "0.28", features = ["serde"] }
+
+# optional dependencies
+serde = { version = "1.0", features = ["derive"], optional = true }
+toml = { version = "0.8", optional = true }
+
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1.6"
+console_log = "1.0"
+wgpu = { version = "0.17", features = ["webgl"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4.30"
+web-sys = { version = "0.3", features = ["Document", "Window", "Element"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.2"
+
+[features]
+# Todo: We need different defaults for wasm and native. Wasm can't use the
+# `command` feature and probably not save_load either.
+default = ["command", "save_load"]
+
+command = []
+enable_synthetic = []
+
+save_load = ["serde", "toml"]
+serde = ["dep:serde"]
+toml = ["dep:toml"]
+
+[profile.release]
+strip = true
+lto = true

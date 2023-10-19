@@ -1,0 +1,173 @@
+use bytemuck::{Pod, Zeroable};
+use cgmath::{Vector2, Vector3};
+use wgpu::VertexFormat;
+
+/// Type that has an available [`VertexFormat`].
+pub trait HasVertexFormat {
+    const VERTEX_FORMAT: VertexFormat;
+
+    fn vertex_format() -> VertexFormat {
+        Self::VERTEX_FORMAT
+    }
+}
+
+pub trait HasVertexAttributes {
+    const VERTEX_ATTRIBUTES: &'static [wgpu::VertexAttribute];
+
+    fn attributes() -> &'static [wgpu::VertexAttribute] {
+        Self::VERTEX_ATTRIBUTES
+    }
+}
+
+pub trait HasVertexStepMode {
+    const VERTEX_STEP_MODE: wgpu::VertexStepMode;
+
+    fn step_mode() -> wgpu::VertexStepMode {
+        Self::VERTEX_STEP_MODE
+    }
+}
+
+pub trait HasArrayStride {
+    const ARRAY_STRIDE: wgpu::BufferAddress;
+
+    fn array_stride() -> wgpu::BufferAddress {
+        Self::ARRAY_STRIDE
+    }
+}
+
+impl<T> HasArrayStride for T
+where
+    T: Sized + Pod + Zeroable,
+{
+    const ARRAY_STRIDE: wgpu::BufferAddress =
+        std::mem::size_of::<T>() as wgpu::BufferAddress;
+}
+
+pub trait HasVertexBufferLayout:
+    HasVertexAttributes + HasVertexStepMode + HasArrayStride
+{
+    const VERTEX_BUFFER_LAYOUT: wgpu::VertexBufferLayout<'static> =
+        wgpu::VertexBufferLayout {
+            array_stride: Self::ARRAY_STRIDE,
+            step_mode: Self::VERTEX_STEP_MODE,
+            attributes: Self::VERTEX_ATTRIBUTES,
+        };
+
+    fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
+        Self::VERTEX_BUFFER_LAYOUT
+    }
+}
+
+impl<T> HasVertexBufferLayout for T where
+    T: HasVertexAttributes
+        + HasVertexStepMode
+        + HasArrayStride
+        + Pod
+        + Zeroable
+{
+}
+
+impl HasVertexFormat for Vector3<f32> {
+    const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x3;
+}
+
+impl HasVertexFormat for [f32; 3] {
+    const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x3;
+}
+
+impl HasVertexFormat for Vector2<f32> {
+    const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x2;
+}
+
+impl HasVertexFormat for [f32; 2] {
+    const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x2;
+}
+
+/// A vertex with position, vertex color, and texture coordinates.
+///
+/// # Safety
+///
+/// This struct is marked as `Pod` and `Zeroable` because `Vector3` and
+/// `Vector2` are `Pod` and `Zeroable` and `repr(C)`, and that's in the docs and
+/// the version is pinned. If that ever changes, and some weird changes are made
+/// to these types, then this will need to be updated.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct DefaultVertex {
+    // If this layout changes, you need to update the vertex buffer layout
+    // below as well. Yes this code needs refactoring.
+    pub position: Vector3<f32>,
+    pub color: Vector3<f32>,
+    pub uv_coords: Vector2<f32>,
+}
+// Safety: `Vector3` is `Pod` and `Zeroable` since it's actually zeroable pod,
+// `repr(C)`, and that won't change.
+unsafe impl Pod for DefaultVertex {}
+unsafe impl Zeroable for DefaultVertex {}
+
+impl HasVertexAttributes for DefaultVertex {
+    const VERTEX_ATTRIBUTES: &'static [wgpu::VertexAttribute] = &[
+        wgpu::VertexAttribute {
+            offset: 0,
+            shader_location: 0,
+            format: Vector3::<f32>::VERTEX_FORMAT,
+        },
+        wgpu::VertexAttribute {
+            offset: std::mem::size_of::<Vector3<f32>>() as wgpu::BufferAddress,
+            shader_location: 1,
+            format: Vector3::<f32>::VERTEX_FORMAT,
+        },
+        wgpu::VertexAttribute {
+            offset: std::mem::size_of::<Vector3<f32>>() as wgpu::BufferAddress
+                + std::mem::size_of::<Vector3<f32>>() as wgpu::BufferAddress,
+            shader_location: 2,
+            format: Vector2::<f32>::VERTEX_FORMAT,
+        },
+    ];
+}
+
+impl HasVertexStepMode for DefaultVertex {
+    const VERTEX_STEP_MODE: wgpu::VertexStepMode = wgpu::VertexStepMode::Vertex;
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::{
+        VertexAttribute, VertexBufferLayout, VertexFormat::*, VertexStepMode,
+    };
+
+    use super::*;
+
+    #[test]
+    fn test_colored_vertex() {
+        use super::*;
+        assert_eq!(
+            DefaultVertex::vertex_buffer_layout(),
+            VertexBufferLayout {
+                array_stride: 32,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &[
+                    VertexAttribute {
+                        format: Float32x3,
+                        offset: 0,
+                        shader_location: 0
+                    },
+                    VertexAttribute {
+                        format: Float32x3,
+                        offset: std::mem::size_of::<Vector3<f32>>()
+                            as wgpu::BufferAddress,
+                        shader_location: 1
+                    },
+                    VertexAttribute {
+                        format: Float32x2,
+                        offset: std::mem::size_of::<Vector3<f32>>()
+                            as wgpu::BufferAddress
+                            + std::mem::size_of::<Vector3<f32>>()
+                                as wgpu::BufferAddress,
+                        shader_location: 2
+                    }
+                ]
+            }
+        );
+    }
+}
