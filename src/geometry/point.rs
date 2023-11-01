@@ -12,7 +12,7 @@ pub type vec4<T> = Point<state::Good, T, 4>;
 
 /// A simple [`Point`] type. It wraps an array and provides methods like
 /// pairwise distance and dot product.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Hash)]
 #[repr(transparent)]
 pub struct Point<S, T, const ND: usize> {
     pub data: [T; ND],
@@ -69,12 +69,8 @@ where
     }
 }
 
-impl<F, const ND: usize> TryFrom<[F; ND]> for Point<state::Good, F, ND>
-where
-    F: Float,
-    [F; ND]: Pod + Zeroable,
-{
-    type Error = Point<state::Bad, F, ND>;
+impl<const ND: usize> TryFrom<[f32; ND]> for Point<state::Good, f32, ND> {
+    type Error = Point<state::Bad, f32, ND>;
 
     /// A [`Point`] in a [`Good`] state can be created from an array of floats
     /// directly. This is a convenience method to avoid having to create a
@@ -84,7 +80,7 @@ where
     /// [`Good`]: crate::object::state::Good
     /// [`Initial`]: crate::object::state::Initial
     /// [`BBox`]: crate::geometry::b_box::BBox
-    fn try_from(data: [F; ND]) -> Result<Self, Self::Error> {
+    fn try_from(data: [f32; ND]) -> Result<Self, Self::Error> {
         if data.iter().all(|x| !x.is_nan() && !x.is_infinite()) {
             Ok(Point {
                 data,
@@ -355,17 +351,34 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<'de, F, const ND: usize> serde::Deserialize<'de>
-    for Point<state::Good, F, ND>
+impl<'de, const ND: usize> serde::Deserialize<'de>
+    for Point<state::Good, f32, ND>
 where
-    F: serde::Deserialize<'de> + Float + std::fmt::Debug,
-    [F; ND]: Pod + Zeroable + serde::Deserialize<'de>,
+    [f32; ND]: serde::Deserialize<'de> + Pod + Zeroable,
 {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {
-        let data: [F; ND] = serde::Deserialize::deserialize(deserializer)?;
+        let data: [f32; ND] = serde::Deserialize::deserialize(deserializer)?;
         Ok(Point::try_from(data).map_err(serde::de::Error::custom)?)
+    }
+}
+
+impl From<[u8; 2]> for vec2<u8> {
+    fn from(data: [u8; 2]) -> Self {
+        Self {
+            data,
+            state: std::marker::PhantomData,
+        }
+    }
+}
+
+impl From<[u8; 4]> for vec4<u8> {
+    fn from(data: [u8; 4]) -> Self {
+        Self {
+            data,
+            state: std::marker::PhantomData,
+        }
     }
 }
 

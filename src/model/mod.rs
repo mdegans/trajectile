@@ -5,6 +5,8 @@ use wgpu::{Device, Queue};
 pub mod material;
 pub mod mesh;
 pub mod texture;
+pub use texture::Texture;
+
 pub mod vertex;
 
 use crate::object::{
@@ -107,8 +109,6 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
     where
         V: HasVertexBufferLayout + Pod,
     {
-        // FIXME: This is ineffecient. We need allocator for anything fancier
-        // than a menu.
         let meshes = self
             .data
             .meshes
@@ -121,8 +121,10 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
             .materials
             .iter()
             .map(|material| {
-                let (texture, bind_group) =
-                    material.diffuse_bind_group(device, queue).unwrap();
+                let label = format!("{}-{}", self.label, material.label());
+                let (texture, bind_group) = material
+                    .diffuse_bind_group(label.into(), device, queue)
+                    .unwrap();
                 MaterialData {
                     diffuse_texture: Some(texture),
                     diffuse_bind_group: Some(bind_group),
@@ -131,6 +133,7 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
             .collect();
 
         Ok(GpuModel {
+            label: format!("{}-gpu", self.label).into(),
             location: self.location,
             rotation: self.rotation,
             scale: self.scale,

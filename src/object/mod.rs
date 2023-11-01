@@ -27,6 +27,8 @@ pub struct Object<S, T, F>
 where
     S: state::State,
 {
+    /// Object label. This is used for debugging.
+    pub label: std::borrow::Cow<'static, str>,
     /// Location of the object in the [`Scene`].
     ///
     /// [`Scene`]: crate::scene::Scene
@@ -54,6 +56,7 @@ where
     /// A [`Object`] with a [`f32`] transform can be converted [`From`] any `T`.
     fn from(data: T) -> Self {
         Self {
+            label: std::borrow::Cow::Borrowed(std::any::type_name::<T>()),
             location: [0.0, 0.0, 0.0].try_into().unwrap(),
             rotation: [0.0, 0.0, 0.0].try_into().unwrap(),
             scale: [1.0, 1.0, 1.0].try_into().unwrap(),
@@ -96,6 +99,7 @@ where
         data: T,
     ) -> Self {
         Self {
+            label: std::borrow::Cow::Borrowed(std::any::type_name::<T>()),
             location,
             rotation,
             scale,

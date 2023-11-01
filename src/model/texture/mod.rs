@@ -4,19 +4,24 @@
 // to separate them to use the same sampler for multiple textures.
 use wgpu::util::DeviceExt;
 
+pub mod atlas;
+
 /// A [`Texture`] is a [`wgpu::Texture`] with a [`wgpu::Sampler`] and a bunch of
 /// other texture-related boilerlate.
+#[derive(Debug)]
 pub struct Texture {
+    pub label: std::borrow::Cow<'static, str>,
     pub inner: wgpu::Texture,
     pub sampler: wgpu::Sampler,
     pub view: wgpu::TextureView,
 }
+
 // `wgpu` source` does this, and it's a good idea.
 static_assertions::assert_impl_all!(Texture: Send, Sync);
 
 impl Texture {
     pub fn from_bytes_full<'td>(
-        label: Option<&str>,
+        label: std::borrow::Cow<'static, str>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         bytes: &[u8],
@@ -46,7 +51,7 @@ impl Texture {
     ///
     /// It is easier to
     pub fn from_image(
-        label: Option<&str>,
+        label: std::borrow::Cow<'static, str>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         img: &image::DynamicImage,
@@ -72,7 +77,7 @@ impl Texture {
     }
 
     pub fn from_image_full<'td>(
-        label: Option<&str>,
+        label: std::borrow::Cow<'static, str>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         img: &image::DynamicImage,
@@ -91,7 +96,7 @@ impl Texture {
 
         let texture_descriptor = match img {
             image::DynamicImage::ImageRgba8(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -101,7 +106,7 @@ impl Texture {
                 view_formats,
             },
             image::DynamicImage::ImageLuma8(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -111,7 +116,7 @@ impl Texture {
                 view_formats,
             },
             image::DynamicImage::ImageLumaA8(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -124,7 +129,7 @@ impl Texture {
                 unimplemented!("Because 4 is better than 3.")
             }
             image::DynamicImage::ImageLuma16(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -134,7 +139,7 @@ impl Texture {
                 view_formats,
             },
             image::DynamicImage::ImageLumaA16(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -147,7 +152,7 @@ impl Texture {
                 unimplemented!("Because 4 is better than 3.")
             }
             image::DynamicImage::ImageRgba16(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -160,7 +165,7 @@ impl Texture {
                 unimplemented!("Because 4 is better than 3.")
             }
             image::DynamicImage::ImageRgba32F(_) => wgpu::TextureDescriptor {
-                label,
+                label: Some(label.as_ref()),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -182,6 +187,7 @@ impl Texture {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Ok(Self {
+            label,
             inner: texture.into(),
             sampler,
             view,

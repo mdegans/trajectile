@@ -1,17 +1,17 @@
-use bytemuck::{Pod, Zeroable};
-use num::Float;
-
 use crate::{
     geometry::point::Point,
     object::state::{self},
 };
+use bytemuck::{Pod, Zeroable};
+
+use super::point::vec2;
 
 /// A [`BBox`] consists of a minimum and maximum [`Point`]. It is [`Pod`] and
 /// [`Zeroable`] in the [`Good`] [`State`] only.
 ///
 /// [`Good`]: crate::object::state::Good
 /// [`State`]: crate::object::state::State
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Hash)]
 #[repr(C)]
 pub struct BBox<S, T, const ND: usize>
 where
@@ -134,18 +134,18 @@ where
     }
 }
 
-impl<F> BBox<state::Good, F, 2>
+impl BBox<state::Good, f32, 2>
 where
-    F: Pod + Zeroable + Float,
-    [F; 2]: Pod + Zeroable,
+    f32: Pod + Zeroable,
+    [f32; 2]: Pod + Zeroable,
 {
     /// The width of a two-dimensional [`BBox`].
-    pub fn width(&self) -> F {
+    pub fn width(&self) -> f32 {
         self.max[0] - self.min[0]
     }
 
     /// The height of a two-dimensional [`BBox`].
-    pub fn height(&self) -> F {
+    pub fn height(&self) -> f32 {
         self.max[1] - self.min[1]
     }
 
@@ -153,17 +153,16 @@ where
     ///
     /// The min of the [`BBox`] is always `[0, 0]`. The max is always positive.
     pub fn square(
-        length: F,
-    ) -> Result<BBox<state::Good, F, 2>, BBox<state::Bad, F, 2>> {
+        length: f32,
+    ) -> Result<BBox<state::Good, f32, 2>, BBox<state::Bad, f32, 2>> {
         let length = length.abs();
-        let min =
-            Point::try_from([F::zero(), F::zero()]).map_err(|min| BBox {
-                min,
-                max: Point {
-                    data: [length, length],
-                    state: std::marker::PhantomData::<state::Bad>,
-                },
-            })?;
+        let min = Point::try_from([0.0, 0.0]).map_err(|min| BBox {
+            min,
+            max: Point {
+                data: [length, length],
+                state: std::marker::PhantomData::<state::Bad>,
+            },
+        })?;
         let max = Point::try_from([length, length]).map_err(|max| BBox {
             min: min.into(),
             max,
@@ -182,23 +181,18 @@ where
     /// * If the row or column count is greater than `u16::MAX`.
     pub fn try_layout_grid_positions<const N: usize>(
         &self,
-        length: F,
-        scroll_offset: F,
-        aspect_ratio: F,
-    ) -> Option<[Point<state::Good, F, 2>; N]>
-    where
-        F: From<u16>,
-        F: std::fmt::Debug,
-        F: std::cmp::PartialOrd,
-    {
+        length: f32,
+        scroll_offset: f32,
+        aspect_ratio: f32,
+    ) -> Option<[vec2<f32>; N]> {
         let length = length.abs();
-        if length == F::zero() || length.is_nan() || length.is_infinite() {
+        if length == 0.0 || length.is_nan() || length.is_infinite() {
             return None;
         }
 
         // Only Good Points can be assigned to this array.
         let mut points = [Point {
-            data: [F::zero(), F::zero()],
+            data: [0.0, 0.0],
             state: std::marker::PhantomData::<state::Good>,
         }; N];
 
@@ -208,11 +202,11 @@ where
 
         // The remainder of the division we'll chop up evenly between the rows.
         let border = (self.width() % length)
-            / (<F as num::NumCast>::from(cols).unwrap() + F::one());
+            / (<f32 as num::NumCast>::from(cols).unwrap() + 1.0);
 
         for (i, col) in (0..N).zip((0..cols).cycle()) {
-            let row = F::try_from(u16::try_from(i / cols).unwrap()).unwrap();
-            let col = F::try_from(u16::try_from(col).unwrap()).unwrap();
+            let row = f32::try_from(u16::try_from(i / cols).unwrap()).unwrap();
+            let col = f32::try_from(u16::try_from(col).unwrap()).unwrap();
 
             let x = col * (length + border) + border;
             let y = row * (length + border) + border;
@@ -339,7 +333,7 @@ mod tests {
             .try_layout_grid_positions::<6>(0.3, 0.0, 1.0)
             .unwrap();
 
-        // FIXME: These tests may fail on some platforms due to floating point
+        // f32IXME: These tests may fail on some platforms due to floating point
         // precision issues. The positions are correct, but we need another
         // macro to compare floats with a tolerance.
 

@@ -8,3 +8,6 @@
 //! alternative representation that is Pod and Zeroable.
 pub mod b_box;
 pub mod point;
+
+pub use b_box::BBox;
+pub use point::Point;

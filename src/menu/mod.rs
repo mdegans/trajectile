@@ -1,12 +1,11 @@
-use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
 use std::path::PathBuf;
 
 pub mod tile;
-pub use tile::{TextSubsystem, TextSubsystemOptions, Tile};
+pub use tile::Tile;
 
-use crate::object::state;
+use crate::{model::texture::atlas, object::state};
 
 /// A [`Menu`] is a collection of [`Tile`]s, some of which may be sub[`Menu`]s.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -14,6 +13,8 @@ use crate::object::state;
 pub struct Menu {
     /// The title of the menu.
     pub title: String,
+    /// The icon of the menu.
+    pub icon: Option<PathBuf>,
     /// The tiles in the menu and their preferred order.
     pub children: Vec<Tile>,
 }
@@ -65,26 +66,6 @@ impl Menu {
             args: args.into_iter().map(|a| a.into()).collect(),
         });
         self
-    }
-}
-
-struct MenuScreen<S: state::State> {
-    root: Option<Menu>,
-    state: std::marker::PhantomData<S>,
-}
-
-impl<S: state::State> MenuScreen<S> {}
-
-impl MenuScreen<state::Inexistent> {
-    pub fn new() -> MenuScreen<state::Initial> {
-        MenuScreen {
-            root: None,
-            state: std::marker::PhantomData,
-        }
-    }
-
-    pub fn load(&mut self, menu: Menu) -> MenuScreen<state::Initial> {
-        todo!()
     }
 }
 

@@ -9,7 +9,7 @@ use wgpu::{util::DeviceExt, Queue};
 use winit::{
     dpi::{LogicalPosition, PhysicalPosition},
     event::{
-        DeviceId, ElementState, Event, Ime, KeyboardInput, ModifiersState,
+        DeviceId, ElementState, Ime, KeyboardInput, ModifiersState,
         MouseButton, MouseScrollDelta, Touch, TouchPhase, VirtualKeyCode,
         WindowEvent,
     },
@@ -24,6 +24,7 @@ use crate::{
     model::{
         material::{Material, TileMaterial},
         mesh::{self, primitives::TILE_1X1_BLACK, HasIndexFormat},
+        texture::atlas::{self},
         vertex::{DefaultVertex, HasVertexBufferLayout, HasVertexFormat},
         GpuModel, HasMaterials,
     },
@@ -55,7 +56,7 @@ const SCALE_SNAP_POINTS: [f32; 6] = [
 /// The [`App`] event type where T is the user event type when
 /// [`App::with_user_event`] is used.
 #[derive(Debug)]
-pub enum AppEvent<T> {
+pub enum Event<T: 'static> {
     /// A request to exit the app.
     Exit,
     /// A `stroke` has been detected from [`DeviceId`].
@@ -98,6 +99,19 @@ pub enum AppEvent<T> {
         /// should be dropped.
         to: PhysicalPosition<f64>,
     },
+    /// An [`atlas::SubTexture`] has been freed. It may be reused or sent to the
+    /// [`atlas::Atlas`] for reuse. A SubTexture may not be dropped or it will
+    /// cause a panic, so you must call [`atlas::SubTexture::release`] when you
+    /// are done with it. It is easiest to just store these in a [`Vec`].
+    SubTextureFreed { sub_texture: atlas::SubTexture<T> },
+    /// [`App`] handles this by routing it to the [`atlas::Atlas`].
+    SubTextureWrite {
+        sub_texture: atlas::SubTexture<T>,
+        image: image::DynamicImage,
+    },
+    /// [`SubTexture`] has been loaded. This is sent from the [`atlas::Atlas`]
+    /// when a [`SubTexture`] has sucessfully written to.
+    SubTextureReady { sub_texture: atlas::SubTexture<T> },
     /// An [`Asset`] has been loaded
     // TODO:
     // AssetLoaded {
@@ -119,7 +133,7 @@ where
 {
     state: AppState<T>,
     window_state: WindowState<T>,
-    event_loop: EventLoop<AppEvent<T>>,
+    event_loop: EventLoop<Event<T>>,
 }
 
 /// Persistent state of the app. We want to load and save config, menu, etc.
@@ -132,7 +146,7 @@ struct PersistentAppState {
 /// Ephermal state of the app.
 struct EphemeralAppState<T: 'static> {
     /// The event loop proxy.
-    proxy: EventLoopProxy<AppEvent<T>>,
+    proxy: EventLoopProxy<Event<T>>,
     /// User event handlers.
     user_event_handlers: Vec<
         Box<
@@ -141,9 +155,13 @@ struct EphemeralAppState<T: 'static> {
                 &mut PersistentAppState,
                 Instant,
                 &T,
-            ) -> Option<AppEvent<T>>,
+            ) -> Option<Event<T>>,
         >,
     >,
+    /// Texture [`Atlas`].
+    ///
+    /// [`Atlas`]: crate::model::texture::atlas::Atlas
+    atlas: Option<atlas::Atlas<T>>,
 }
 
 /// Window uniforms to pass to the shader.
@@ -189,13 +207,13 @@ impl Default for WindowUniform {
 fn detect_click_flick_drag_drop<T>(
     device_id: &DeviceId,
     stroke: &Vec<(Instant, Touch)>,
-) -> AppEvent<T> {
+) -> Event<T> {
     log::info!("Stroke with {} elements detected.", stroke.len());
 
     let is_click = stroke.len() < CLICK_MAX_LEN;
 
     if is_click {
-        return AppEvent::Click {
+        return Event::Click {
             device_id: device_id.clone(),
             // The initial position of the stroke
             // is the position of the click.
@@ -218,7 +236,7 @@ fn detect_click_flick_drag_drop<T>(
         let v = d / duration.as_secs_f64();
         log::info!("Stroke velocity: {:?}", v);
         if v > FLICK_MIN_VELOCITY {
-            return AppEvent::Flick {
+            return Event::Flick {
                 device_id: device_id.clone(),
                 // So, in the event of a flick of high velocity, the last
                 // location isn't accurate, so we use the second to last if it
@@ -232,7 +250,7 @@ fn detect_click_flick_drag_drop<T>(
                 y_pps: pps_y,
             };
         } else {
-            return AppEvent::DragDrop {
+            return Event::DragDrop {
                 device_id: device_id.clone(),
                 from: stroke[0].1.location,
                 // unwrap can never panic here because if we have reached this
@@ -264,10 +282,10 @@ impl<T> AppState<T> {
         &mut self,
         window: &mut WindowState<T>,
         instant: Instant,
-        app_event: AppEvent<T>,
+        app_event: Event<T>,
     ) -> ControlFlow {
-        match &app_event {
-            AppEvent::UserEvent { event } => {
+        match app_event {
+            Event::UserEvent { event } => {
                 // Handle all user supplied callbacks.
                 for cb in &mut self.ephemeral.user_event_handlers.iter_mut() {
                     // If the callback returns some AppEvent, we need to send
@@ -280,7 +298,19 @@ impl<T> AppState<T> {
                     }
                 }
             }
-            AppEvent::Stroke { device_id, stroke } => {
+            Event::SubTextureFreed { .. } | Event::SubTextureWrite { .. } => {
+                self.ephemeral
+                    .atlas
+                    .as_mut()
+                    .map(|atlas| atlas.handle_event(&window.queue, app_event));
+            }
+            Event::SubTextureReady { sub_texture } => {
+                todo!("Handle SubTextureReady");
+            }
+            Event::Stroke {
+                ref device_id,
+                ref stroke,
+            } => {
                 // This can never infinite loop because this function call can
                 // never ever return a Stroke event variant. It saves a trip
                 // through the event loop, which could introduce latency to our
@@ -291,7 +321,7 @@ impl<T> AppState<T> {
                     detect_click_flick_drag_drop(device_id, stroke),
                 );
             }
-            AppEvent::Click {
+            Event::Click {
                 device_id,
                 position,
             } => {
@@ -301,7 +331,7 @@ impl<T> AppState<T> {
                     position.to_logical::<f32>(window.scale_factor)
                 );
             }
-            AppEvent::Flick {
+            Event::Flick {
                 device_id,
                 position,
                 x_pps: pps_x,
@@ -313,14 +343,14 @@ impl<T> AppState<T> {
                     (pps_x, pps_y,),
                 );
             }
-            AppEvent::DragDrop {
+            Event::DragDrop {
                 device_id,
                 from,
                 to,
             } => {
                 log::info!("DragDrop event from {from:?} to {to:?}.");
             }
-            AppEvent::Exit => {
+            Event::Exit => {
                 log::debug!("Exit event");
 
                 // TODO: The user should handle this event. User wants to exit.
@@ -338,7 +368,7 @@ impl<T> App<T> {
     /// Create a new [`App`] with no user data and a default event type.
     pub async fn new() -> Result<App<()>, Box<dyn std::error::Error>> {
         let event_loop =
-            EventLoopBuilder::<AppEvent<()>>::with_user_event().build();
+            EventLoopBuilder::<Event<()>>::with_user_event().build();
         let window = WindowBuilder::new()
             .with_title("Trajectile")
             .build(&event_loop)?;
@@ -353,7 +383,7 @@ impl<T> App<T> {
         window_state: WindowState<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
-            EventLoopBuilder::<AppEvent<T>>::with_user_event().build();
+            EventLoopBuilder::<Event<T>>::with_user_event().build();
         Self::from_loop_and_window_state(event_loop, window_state)
     }
 
@@ -372,7 +402,7 @@ impl<T> App<T> {
         window: Window,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
-            EventLoopBuilder::<AppEvent<T>>::with_user_event().build();
+            EventLoopBuilder::<Event<T>>::with_user_event().build();
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -401,7 +431,7 @@ impl<T> App<T> {
 
     /// Create a new [`App`] from an [`EventLoop`] and a [`WindowState`].
     pub fn from_loop_and_window_state(
-        event_loop: EventLoop<AppEvent<T>>,
+        event_loop: EventLoop<Event<T>>,
         window_state: WindowState<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
@@ -410,6 +440,7 @@ impl<T> App<T> {
                 ephemeral: EphemeralAppState {
                     proxy: event_loop.create_proxy(),
                     user_event_handlers: Vec::new(),
+                    atlas: None,
                 },
             },
             event_loop,
@@ -438,7 +469,7 @@ impl<T> App<T> {
 
             // handle and dispatch events
             *control_flow = match event {
-                Event::UserEvent(app_event) => {
+                winit::event::Event::UserEvent(app_event) => {
                     // The app state decides whether we continue or exit.
                     self.state.on_app_event(
                         &mut self.window_state,
@@ -446,7 +477,7 @@ impl<T> App<T> {
                         app_event,
                     )
                 }
-                Event::WindowEvent { window_id, event } => {
+                winit::event::Event::WindowEvent { window_id, event } => {
                     // This might, in turn, generate AppEvents.
                     self.window_state.on_window_event(
                         event_instant,
@@ -457,7 +488,7 @@ impl<T> App<T> {
                     // Wait for the next event.
                     ControlFlow::Poll
                 }
-                Event::RedrawRequested(_) => {
+                winit::event::Event::RedrawRequested(_) => {
                     // we don't count this as an event for the purposes of
                     // updating last_update (because it would cause an infinite
                     // loop)
@@ -467,7 +498,7 @@ impl<T> App<T> {
                     self.window_state.render(event_instant).unwrap()
                 }
                 // redraw if main events cleared
-                Event::MainEventsCleared => {
+                winit::event::Event::MainEventsCleared => {
                     // We only want to redraw if there are no events to process.
                     // Otherwise, we'll redraw too often and it'll slow down the
                     // main loop. This right here limits the speed of the entire
@@ -555,7 +586,7 @@ pub struct WindowState<T: 'static> {
     /// The renderer.
     render_pipeline: wgpu::RenderPipeline,
     /// The 2D renderer.
-    proxy: EventLoopProxy<AppEvent<T>>,
+    proxy: EventLoopProxy<Event<T>>,
     /// The cursor. Holds the cursor position and button state.
     ///
     /// It is not guaranteed that the state of the position and the buttons
@@ -583,7 +614,7 @@ pub struct WindowState<T: 'static> {
 impl<T> WindowState<T> {
     pub async fn new(
         window: Window,
-        proxy: EventLoopProxy<AppEvent<T>>,
+        proxy: EventLoopProxy<Event<T>>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let size = window.inner_size();
 
@@ -826,7 +857,7 @@ impl<T> WindowState<T> {
             winit::event::TouchPhase::Ended => {
                 let stroke = self.strokes.remove(&touch.device_id).unwrap();
                 self.proxy
-                    .send_event(AppEvent::Stroke {
+                    .send_event(Event::Stroke {
                         device_id: touch.device_id,
                         stroke,
                     })
@@ -873,7 +904,7 @@ impl<T> WindowState<T> {
             }
             WindowEvent::Moved(position) => self.on_moved(position),
             WindowEvent::Destroyed => {
-                self.proxy.send_event(AppEvent::Exit).ok();
+                self.proxy.send_event(Event::Exit).ok();
             }
             WindowEvent::DroppedFile(path) => self.on_dropped_file(path),
             WindowEvent::HoveredFile(path) => self.on_hovered_file(Some(path)),
@@ -938,7 +969,7 @@ impl<T> WindowState<T> {
             WindowEvent::ThemeChanged(theme) => self.set_theme(theme),
             WindowEvent::Occluded(is_occluded) => self.on_occluded(is_occluded),
             WindowEvent::CloseRequested => {
-                self.proxy.send_event(AppEvent::Exit).ok();
+                self.proxy.send_event(Event::Exit).ok();
             }
         };
     }
@@ -1060,7 +1091,7 @@ impl<T> WindowState<T> {
                         (self.window_uniform.selection + 1) % 256;
                 }
                 VirtualKeyCode::Escape => {
-                    self.proxy.send_event(AppEvent::Exit).ok();
+                    self.proxy.send_event(Event::Exit).ok();
                 }
                 _ => {}
             },
@@ -1123,7 +1154,7 @@ impl<T> WindowState<T> {
                 // Strokes that end at the edge of the window are allowed.
                 let stroke = entry.remove();
                 self.proxy
-                    .send_event(AppEvent::Stroke { device_id, stroke })
+                    .send_event(Event::Stroke { device_id, stroke })
                     .ok();
             }
             hash_map::Entry::Vacant(_) => {}
@@ -1271,7 +1302,7 @@ impl<T> WindowState<T> {
                         let stroke = entry.remove();
                         log::info!("Sending stroke with len: {}", stroke.len());
                         self.proxy
-                            .send_event(AppEvent::Stroke { device_id, stroke })
+                            .send_event(Event::Stroke { device_id, stroke })
                             .ok();
                     }
                     // It's valid for this to be vacant since a stroke also ends
@@ -1387,8 +1418,10 @@ impl<T> WindowState<T> {
         // materials. We're slowly organizing the code around this.
         let module = materials[0].load_shader_module(device);
 
-        // The format for the bind group layout is a slice of references to
-        // bind group layouts.
+        // The format for the bind group layout is a slice of references to bind
+        // group layouts. It only has to live until the pipeline is created, so
+        // we can create a vector of references to the bind group layouts and
+        // then push the window uniform bind group layout onto the end of it.
         let bind_group_layouts = materials
             .iter()
             // Right now we only support vertex colors and diffuse textures.

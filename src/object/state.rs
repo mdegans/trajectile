@@ -58,7 +58,7 @@ impl Write for Initial {}
 /// rendered.
 ///
 /// [`Object`]: crate::object::Object
-#[derive(Debug, Pod, Zeroable, Copy, Clone, PartialEq)]
+#[derive(Debug, Pod, Zeroable, Copy, Clone, PartialEq, PartialOrd, Hash)]
 #[repr(C)]
 pub struct Good;
 impl State for Good {}
