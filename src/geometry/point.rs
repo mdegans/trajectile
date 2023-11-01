@@ -3,24 +3,20 @@ use num::Float;
 
 use crate::{model::vertex::HasVertexFormat, object::state};
 
+#[allow(non_camel_case_types)]
+pub type vec2<T> = Point<state::Good, T, 2>;
+#[allow(non_camel_case_types)]
+pub type vec3<T> = Point<state::Good, T, 3>;
+#[allow(non_camel_case_types)]
+pub type vec4<T> = Point<state::Good, T, 4>;
+
 /// A simple [`Point`] type. It wraps an array and provides methods like
 /// pairwise distance and dot product.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 #[repr(transparent)]
-pub struct Point<S, T, const ND: usize>
-where
-    S: state::State,
-    [T; ND]: Pod + Zeroable,
-{
+pub struct Point<S, T, const ND: usize> {
     pub data: [T; ND],
     pub state: std::marker::PhantomData<S>,
-}
-
-impl HasVertexFormat for Point<state::Good, f32, 3> {
-    const VERTEX_FORMAT: wgpu::VertexFormat = wgpu::VertexFormat::Float32x3;
-}
-impl HasVertexFormat for Point<state::Good, f32, 2> {
-    const VERTEX_FORMAT: wgpu::VertexFormat = wgpu::VertexFormat::Float32x2;
 }
 
 // Safety: It's safer to restrict the types that can be used with Point to
@@ -48,14 +44,6 @@ where
 
     /// [`Point`] implements [`Deref`] to the underlying array so it's easy to
     /// access the underlying data directly.
-    ///
-    /// [`DerefMut`] is not implemented because it would allow mutating the
-    /// data directly, which would break the class invariants, but converting
-    /// between point states should be free or cheap since the only difference
-    /// is the [`PhantomData`] field, which has no size, and the struct is
-    /// [`repr(transparent)`], so it's guaranteed to be the same size as the
-    /// underlying array, which means all instances of [`Point`] are the same
-    /// size, and the compiler can optimize away the conversion.
     ///
     /// [`Deref`]: std::ops::Deref
     /// [`DerfMut`]: std::ops::DerefMut
@@ -349,6 +337,36 @@ where
     T: std::fmt::Debug + Pod + Zeroable,
     [T; ND]: Pod + Zeroable,
 {
+}
+
+// Serialize and Deserialize are available for points in the Good state.
+#[cfg(feature = "serde")]
+impl<T, const ND: usize> serde::Serialize for Point<state::Good, T, ND>
+where
+    T: serde::Serialize + Pod + Zeroable,
+    [T; ND]: Pod + Zeroable,
+{
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, F, const ND: usize> serde::Deserialize<'de>
+    for Point<state::Good, F, ND>
+where
+    F: serde::Deserialize<'de> + Float + std::fmt::Debug,
+    [F; ND]: Pod + Zeroable + serde::Deserialize<'de>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let data: [F; ND] = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Point::try_from(data).map_err(serde::de::Error::custom)?)
+    }
 }
 
 #[cfg(test)]

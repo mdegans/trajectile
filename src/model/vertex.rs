@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
-use cgmath::{Vector2, Vector3};
 use wgpu::VertexFormat;
+
+use crate::geometry::point::{vec2, vec3};
 
 /// Type that has an available [`VertexFormat`].
 pub trait HasVertexFormat {
@@ -67,19 +68,11 @@ impl<T> HasVertexBufferLayout for T where
 {
 }
 
-impl HasVertexFormat for Vector3<f32> {
+impl HasVertexFormat for vec3<f32> {
     const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x3;
 }
 
-impl HasVertexFormat for [f32; 3] {
-    const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x3;
-}
-
-impl HasVertexFormat for Vector2<f32> {
-    const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x2;
-}
-
-impl HasVertexFormat for [f32; 2] {
+impl HasVertexFormat for vec2<f32> {
     const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x2;
 }
 
@@ -96,10 +89,13 @@ impl HasVertexFormat for [f32; 2] {
 pub struct DefaultVertex {
     // If this layout changes, you need to update the vertex buffer layout
     // below as well. Yes this code needs refactoring.
-    pub position: Vector3<f32>,
-    pub color: Vector3<f32>,
-    pub uv_coords: Vector2<f32>,
+    pub position: vec3<f32>,
+    pub color: vec3<f32>,
+    pub uv_coords: vec2<f32>,
 }
+static_assertions::const_assert_eq!(std::mem::size_of::<DefaultVertex>(), 32);
+static_assertions::const_assert_eq!(std::mem::align_of::<DefaultVertex>(), 4);
+
 // Safety: `Vector3` is `Pod` and `Zeroable` since it's actually zeroable pod,
 // `repr(C)`, and that won't change.
 unsafe impl Pod for DefaultVertex {}
@@ -110,21 +106,23 @@ impl HasVertexAttributes for DefaultVertex {
         wgpu::VertexAttribute {
             offset: 0,
             shader_location: 0,
-            format: Vector3::<f32>::VERTEX_FORMAT,
+            format: vec3::<f32>::VERTEX_FORMAT,
         },
         wgpu::VertexAttribute {
-            offset: std::mem::size_of::<Vector3<f32>>() as wgpu::BufferAddress,
+            offset: std::mem::size_of::<vec3<f32>>() as wgpu::BufferAddress,
             shader_location: 1,
-            format: Vector3::<f32>::VERTEX_FORMAT,
+            format: vec3::<f32>::VERTEX_FORMAT,
         },
         wgpu::VertexAttribute {
-            offset: std::mem::size_of::<Vector3<f32>>() as wgpu::BufferAddress
-                + std::mem::size_of::<Vector3<f32>>() as wgpu::BufferAddress,
+            offset: std::mem::size_of::<vec3<f32>>() as wgpu::BufferAddress
+                + std::mem::size_of::<vec3<f32>>() as wgpu::BufferAddress,
             shader_location: 2,
-            format: Vector2::<f32>::VERTEX_FORMAT,
+            format: vec2::<f32>::VERTEX_FORMAT,
         },
     ];
 }
+
+static_assertions::const_assert_eq!(DefaultVertex::VERTEX_ATTRIBUTES.len(), 3);
 
 impl HasVertexStepMode for DefaultVertex {
     const VERTEX_STEP_MODE: wgpu::VertexStepMode = wgpu::VertexStepMode::Vertex;
@@ -154,15 +152,15 @@ mod tests {
                     },
                     VertexAttribute {
                         format: Float32x3,
-                        offset: std::mem::size_of::<Vector3<f32>>()
+                        offset: std::mem::size_of::<vec3<f32>>()
                             as wgpu::BufferAddress,
                         shader_location: 1
                     },
                     VertexAttribute {
                         format: Float32x2,
-                        offset: std::mem::size_of::<Vector3<f32>>()
+                        offset: std::mem::size_of::<vec3<f32>>()
                             as wgpu::BufferAddress
-                            + std::mem::size_of::<Vector3<f32>>()
+                            + std::mem::size_of::<vec3<f32>>()
                                 as wgpu::BufferAddress,
                         shader_location: 2
                     }

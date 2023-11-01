@@ -2,18 +2,9 @@ use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 use wgpu::Device;
 
-pub mod state;
+use crate::geometry::point::vec3;
 
-/// A matrix that converts from OpenGL to WGPU. This is because `cgmath` uses
-/// OpenGL conventions for its matrices, which is different from WGPU's, which
-/// is the same as Vulkan and DirectX 12.
-#[rustfmt::skip]
-pub const OPENGL_TO_WGPU_MATRIX: cgmath::Matrix4<f32> = cgmath::Matrix4::new(
-    1.0, 0.0, 0.0, 0.0,
-    0.0, 1.0, 0.0, 0.0,
-    0.0, 0.0, 0.5, 0.5,
-    0.0, 0.0, 0.0, 1.0,
-);
+pub mod state;
 
 trait Renderable {
     // todo
@@ -31,8 +22,7 @@ trait Renderable {
 // TODO: Implement `HasVertexBufferLayout` for `Object` so that we can use the
 // same buffer for all objects in the scene.
 #[repr(C)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Object<S, T, F>
 where
     S: state::State,
@@ -40,11 +30,11 @@ where
     /// Location of the object in the [`Scene`].
     ///
     /// [`Scene`]: crate::scene::Scene
-    pub location: cgmath::Point3<F>,
+    pub location: vec3<F>,
     /// Euler rotation of the object in the [`Scene`].
-    pub rotation: cgmath::Vector3<F>,
+    pub rotation: vec3<F>,
     /// Scale of the object in the [`Scene`].
-    pub scale: cgmath::Vector3<F>,
+    pub scale: vec3<F>,
     /// The object that should have a transform. Object transforms are stored in
     /// the [`Scene`] and used to render [`Renderable`] [`Object`]s.
     pub data: T,
@@ -64,12 +54,34 @@ where
     /// A [`Object`] with a [`f32`] transform can be converted [`From`] any `T`.
     fn from(data: T) -> Self {
         Self {
-            location: (0.0, 0.0, 0.0).into(),
-            rotation: (0.0, 0.0, 0.0).into(),
-            scale: (1.0, 1.0, 1.0).into(),
+            location: [0.0, 0.0, 0.0].try_into().unwrap(),
+            rotation: [0.0, 0.0, 0.0].try_into().unwrap(),
+            scale: [1.0, 1.0, 1.0].try_into().unwrap(),
             data,
             state: std::marker::PhantomData,
         }
+    }
+}
+
+impl<S, T, F> Serialize for Object<S, T, F>
+where
+    S: state::State,
+    T: Serialize,
+    F: Serialize + Pod,
+{
+    fn serialize<Ser>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error>
+    where
+        Ser: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+
+        let mut state = serializer.serialize_struct("Object", 5)?;
+        state.serialize_field("location", &self.location)?;
+        state.serialize_field("rotation", &self.rotation)?;
+        state.serialize_field("scale", &self.scale)?;
+        state.serialize_field("data", &self.data)?;
+        state.serialize_field("state", &self.state)?;
+        state.end()
     }
 }
 
@@ -78,9 +90,9 @@ where
     S: state::State,
 {
     pub fn new(
-        location: cgmath::Point3<F>,
-        rotation: cgmath::Vector3<F>,
-        scale: cgmath::Vector3<F>,
+        location: vec3<F>,
+        rotation: vec3<F>,
+        scale: vec3<F>,
         data: T,
     ) -> Self {
         Self {

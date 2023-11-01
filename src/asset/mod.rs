@@ -3,7 +3,6 @@ use crate::{
         mesh::IndexU16, vertex::DefaultVertex, GpuModel, Model, StaticModel,
     },
     object::state,
-    scene::light::Light,
 };
 
 /// An [`Asset`] represents a resource that is being loaded. A [`GpuAsset`] is
@@ -33,9 +32,6 @@ pub enum CpuAsset<'i, 'v> {
     /// [`Good`]: crate::object::state::Good
     /// [`State`]: crate::object::state::State
     StaticModel { model: StaticModel },
-
-    /// A [`Light`].
-    Light { light: Light },
 }
 
 /// A [`GpuAsset`] is an [`Asset`] that has been uploaded to the GPU.

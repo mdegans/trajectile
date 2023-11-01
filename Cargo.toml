@@ -16,7 +16,6 @@ name = "test_window"
 bitflags = "2.4.0"
 bytemuck = { version = "1.0", features = ["derive"] }
 cfg-if = "1"
-cgmath = { version = "0.18", features = ["serde"] }
 derive_more = "0.99"
 env_logger = "0.10"
 futures = { version = "0.3", features = ["thread-pool"] }
