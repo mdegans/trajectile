@@ -1,18 +1,26 @@
 use serde::{Deserialize, Serialize};
 
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 
 pub mod tile;
 pub use tile::Tile;
 
-use crate::{model::texture::atlas, object::state};
+impl Default for Menu {
+    fn default() -> Self {
+        Self {
+            title: "Main Menu".into(),
+            icon: None,
+            children: Vec::new(),
+        }
+    }
+}
 
 /// A [`Menu`] is a collection of [`Tile`]s, some of which may be sub[`Menu`]s.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Default, Debug, PartialEq, PartialOrd)]
+#[derive(Debug, PartialEq, PartialOrd)]
 pub struct Menu {
     /// The title of the menu.
-    pub title: String,
+    pub title: Cow<'static, str>,
     /// The icon of the menu.
     pub icon: Option<PathBuf>,
     /// The tiles in the menu and their preferred order.
@@ -21,11 +29,17 @@ pub struct Menu {
 
 impl Menu {
     /// Create a new menu.
-    pub fn new(title: impl Into<String>) -> Self {
+    pub fn new(title: impl Into<Cow<'static, str>>) -> Self {
         Self {
             title: title.into(),
             ..Default::default()
         }
+    }
+
+    /// Create a new main menu from `main_menu.toml`.
+    #[cfg(feature = "toml")]
+    pub fn new_main() -> Self {
+        Self::from_toml(include_str!("main_menu.toml"))
     }
 
     #[cfg(all(feature = "toml", feature = "serde"))]
@@ -90,7 +104,6 @@ mod tests {
             );
 
         let toml = menu.to_toml();
-        println!("{}", toml);
         let menu2 = Menu::from_toml(&toml);
         assert_eq!(menu, menu2);
     }

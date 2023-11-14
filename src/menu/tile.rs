@@ -1,15 +1,10 @@
-use crate::model::texture::atlas;
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
 
-use super::{Deserialize, Menu, PathBuf, Serialize};
+use super::{Menu, PathBuf};
 
-pub const WGPU_FORMAT: wgpu::TextureFormat =
-    wgpu::TextureFormat::Rgba8UnormSrgb;
-pub const HEIGHT: u32 = 256;
-pub const WIDTH: u32 = 256;
-
-pub const MAX_TILES: usize = 64;
-
-#[derive(Default, Debug, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[derive(Default, Debug, PartialEq, PartialOrd)]
 pub enum Tile {
     /// Empty menu item. Takes up one tile.
     #[default]
@@ -38,17 +33,5 @@ pub enum Tile {
         exe: PathBuf,
         /// The arguments to pass to the command.
         args: Vec<PathBuf>,
-    },
-}
-
-pub(crate) enum TileState<T: 'static> {
-    Unloaded,
-    Loading,
-    Cpu {
-        image: crate::model::texture::Texture,
-    },
-    Gpu {
-        image: Option<crate::model::texture::Texture>,
-        texture: atlas::SubTexture<T>,
     },
 }
