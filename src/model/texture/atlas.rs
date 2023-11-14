@@ -27,12 +27,12 @@ static ATLAS_COUNT: AtomicU32 = AtomicU32::new(0);
 /// dropped. If it is not sent back to the [`Atlas`] before it is dropped, **the
 /// program will panic**.
 ///
-/// To send the `SubTexture` back to the [`Atlas`], call [`SubTexture::free`]
+/// To send the `SubTexture` back to the [`Atlas`], call [`SubTexture::release`]
 /// which will consume the `SubTexture` and send it back to the [`Atlas`].
 ///
 // NOTE: This is because if sent itself back automatically the consequences of
-// not handing the resulting [`SubTextureFreed`] event would be an infinite loop
-// of [`SubTextureFreed`] events, which would cause the program to hang or spin.
+// not handing the resulting [`SubTextureReleased`] event would be an infinite loop
+// of [`SubTextureReleased`] events, which would cause the program to hang or spin.
 // This is a good thing, because it means that if there is a panic, you know
 // exactly where the bug is and a descriptive error message is printed giving
 // the subtexture label and id. You are forced to handle the lifetime of the
@@ -51,7 +51,7 @@ static ATLAS_COUNT: AtomicU32 = AtomicU32::new(0);
 /// * It is guaranteed that the [`Atlas`] texture always outlives the
 ///   `SubTexture` because if the [`Atlas`] is dropped without all `SubTexture`s
 ///   being returned to the Atlas, the program will panic. As long as the
-///   [`SubTextureFreed`] event is handled, this will not happen.
+///   [`SubTextureReleased`] event is handled, this will not happen.
 ///
 /// * The `SubTexture`]is unique and non-overlapping because only the [`Atlas`]
 ///   creates them and it ensures that no `SubTexture`s overlap. `SubTexture`
@@ -59,7 +59,7 @@ static ATLAS_COUNT: AtomicU32 = AtomicU32::new(0);
 ///   impossible to create a duplicate of a `SubTexture` or modify it to overlap
 ///   with another `SubTexture`.
 ///
-/// [`SubTextureFreed`]: crate::app::Event::SubTextureFreed
+/// [`SubTextureReleased`]: crate::app::Event::SubTextureReleased
 /// [`SubTextureReady`]: crate::app::Event::SubTextureReady
 /// [`EventLoop`]: winit::event_loop::EventLoop
 // !!! Attn! SubTexture must never implement Copy or Clone !!!
@@ -151,19 +151,15 @@ impl<T> SubTexture<T> {
     }
 
     /// Send the [`SubTexture`] back into the [`EventLoop`] in a
-    /// [`SubTextureFreed`] event to be reused or returned to the [`Atlas`].
+    /// [`SubTextureReleased`] event to be reused or returned to the [`Atlas`].
     /// If the event loop is closed this will return an error.
     ///
-    /// It is slightly more effecient to call [`SubTexture::free`] than to
-    /// drop the [`SubTexture`], since in the case of drop, the [`SubTexture`]
-    /// must be copied internally. This is a very small cost.
-    ///
     /// [`EventLoop`]: winit::event_loop::EventLoop
-    /// [`SubTextureFreed`]: crate::app::Event::SubTextureFreed
-    pub fn free(self) -> Result<(), EventLoopClosed<app::Event<T>>> {
+    /// [`SubTextureReleased`]: crate::app::Event::SubTextureReleased
+    pub fn release(self) -> Result<(), EventLoopClosed<app::Event<T>>> {
         self.proxy
             .clone()
-            .send_event(app::Event::SubTextureFreed { sub_texture: self })
+            .send_event(app::Event::SubTextureReleased { sub_texture: self })
     }
 }
 
@@ -595,9 +591,9 @@ impl<T> Atlas<T> {
     /// * If the [`SubTexture`] is not owned by this [`Atlas`].
     ///
     /// [`Atlas::handle_event`] will call this automatically on
-    /// [`SubTextureFreed`].
+    /// [`SubTextureReleased`].
     ///
-    /// [`SubTextureFreed`]: crate::app::AppEvent::SubTextureFreed
+    /// [`SubTextureReleased`]: crate::app::AppEvent::SubTextureReleased
     pub fn free(&mut self, mut sub_texture: SubTexture<T>) {
         assert_eq!(sub_texture.id.atlas_id, self.id);
         sub_texture.armed = false;
@@ -624,21 +620,21 @@ impl<T> Atlas<T> {
     /// loop to avoid a panic.
     ///
     /// * In the case of a [`SubTextureWrite`], the image is copied to the GPU.
-    /// * In the case of a [`SubTextureFreed`], the [`SubTexture`] is freed.
+    /// * In the case of a [`SubTextureReleased`], the [`SubTexture`] is freed.
     ///
     /// # Panics
     /// If the event is not:
     /// * [`SubTextureWrite`]
-    /// * [`SubTextureFreed`]
+    /// * [`SubTextureReleased`]
     ///
     /// [`SubTextureWrite`]: crate::app::AppEvent::SubTextureWrite
-    /// [`SubTextureFreed`]: crate::app::AppEvent::SubTextureFreed
+    /// [`SubTextureReleased`]: crate::app::AppEvent::SubTextureReleased
     pub fn handle_event(&mut self, queue: &wgpu::Queue, event: app::Event<T>) {
         match event {
             app::Event::SubTextureWrite { sub_texture, image } => {
                 self.write_texture(queue, sub_texture, &image).ok();
             }
-            app::Event::SubTextureFreed { sub_texture } => {
+            app::Event::SubTextureReleased { sub_texture } => {
                 self.free(sub_texture);
             }
             _ => panic!("Unexpected event in Atlas::handle_event"),

@@ -134,7 +134,7 @@ pub enum Event<T: 'static> {
     /// [`atlas::Atlas`] for reuse. A SubTexture may not be dropped or it will
     /// cause a panic, so you must call [`atlas::SubTexture::release`] when you
     /// are done with it. It is easiest to just store these in a [`Vec`].
-    SubTextureFreed { sub_texture: atlas::SubTexture<T> },
+    SubTextureReleased { sub_texture: atlas::SubTexture<T> },
     /// [`App`] handles this by routing it to the [`atlas::Atlas`].
     SubTextureWrite {
         sub_texture: atlas::SubTexture<T>,
@@ -226,7 +226,8 @@ impl<T> AppState<T> {
                     }
                 }
             }
-            Event::SubTextureFreed { .. } | Event::SubTextureWrite { .. } => {
+            Event::SubTextureReleased { .. }
+            | Event::SubTextureWrite { .. } => {
                 window.atlas.handle_event(&window.queue, app_event);
             }
             Event::SubTextureReady { sub_texture } => {
