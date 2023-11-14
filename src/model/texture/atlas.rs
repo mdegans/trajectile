@@ -553,7 +553,7 @@ impl<T> Atlas<T> {
         &self,
         queue: &wgpu::Queue,
         sub_texture: SubTexture<T>,
-        image: &image::DynamicImage,
+        image: image::DynamicImage,
     ) -> Result<(), EventLoopClosed<app::Event<T>>> {
         debug_assert_eq!(
             image.as_bytes().len(),
@@ -580,7 +580,7 @@ impl<T> Atlas<T> {
             sub_texture.extent_3d(),
         );
         self.proxy
-            .send_event(app::Event::SubTextureReady { sub_texture })
+            .send_event(app::Event::SubTextureReady { sub_texture, image })
     }
 
     /// Free a [`SubTexture`]. All [`SubTexture`]s must return here before the
@@ -632,7 +632,7 @@ impl<T> Atlas<T> {
     pub fn handle_event(&mut self, queue: &wgpu::Queue, event: app::Event<T>) {
         match event {
             app::Event::SubTextureWrite { sub_texture, image } => {
-                self.write_texture(queue, sub_texture, &image).ok();
+                self.write_texture(queue, sub_texture, image).ok();
             }
             app::Event::SubTextureReleased { sub_texture } => {
                 self.free(sub_texture);

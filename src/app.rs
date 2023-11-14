@@ -73,7 +73,10 @@ pub enum Event<T: 'static> {
     },
     /// [`SubTexture`] has been loaded. This is sent from the [`atlas::Atlas`]
     /// when a [`SubTexture`] has sucessfully written to.
-    SubTextureReady { sub_texture: atlas::SubTexture<T> },
+    SubTextureReady {
+        sub_texture: atlas::SubTexture<T>,
+        image: image::DynamicImage,
+    },
     /// An [`Asset`] has been loaded
     // TODO:
     // AssetLoaded {
@@ -161,7 +164,7 @@ impl<T> AppState<T> {
             | Event::SubTextureWrite { .. } => {
                 window.atlas.handle_event(&window.queue, app_event);
             }
-            Event::SubTextureReady { sub_texture } => {
+            Event::SubTextureReady { sub_texture, image } => {
                 todo!("Handle SubTextureReady");
             }
             Event::Stroke {

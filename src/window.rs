@@ -236,7 +236,7 @@ impl<T> Window<T> {
             .to_model_with_material(Box::new(TileMaterial));
 
         let render_pipeline =
-            Self::create_render_pipeline(&device, &queue, plane.materials());
+            Self::create_render_pipeline(&device, plane.materials());
 
         // window uninform stuff to pass some window state to the shader.
         let window_uniform = Uniform::default();
@@ -456,7 +456,7 @@ impl<T> Window<T> {
     pub fn on_window_event(
         &mut self,
         instant: Instant,
-        id: WindowId,
+        _id: WindowId,
         event: WindowEvent,
     ) {
         self.last_window_event = instant;
@@ -615,7 +615,7 @@ impl<T> Window<T> {
     /// Called on keyboard input.
     fn on_keyboard_input(
         &mut self,
-        device_id: DeviceId,
+        _device_id: DeviceId,
         input: KeyboardInput,
         is_synthetic: bool,
     ) {
@@ -790,9 +790,9 @@ impl<T> Window<T> {
 
     fn on_mouse_wheel(
         &mut self,
-        device_id: DeviceId,
+        _device_id: DeviceId,
         delta: MouseScrollDelta,
-        phase: TouchPhase,
+        _phase: TouchPhase,
     ) {
         log::debug!("Mouse wheel: {delta:?}");
 
@@ -884,7 +884,7 @@ impl<T> Window<T> {
 
     fn on_touchpad_magnify(
         &mut self,
-        device_id: DeviceId,
+        _device_id: DeviceId,
         delta: f64,
         phase: TouchPhase,
     ) {
@@ -922,22 +922,22 @@ impl<T> Window<T> {
         }
     }
 
-    fn on_smart_magify(&mut self, device_id: DeviceId) {
+    fn on_smart_magify(&mut self, _device_id: DeviceId) {
         log::info!("Smart magnify");
     }
 
     fn on_touchpad_rotate(
         &mut self,
-        device_id: DeviceId,
+        _device_id: DeviceId,
         delta: f32,
-        phase: TouchPhase,
+        _phase: TouchPhase,
     ) {
         log::info!("Touchpad rotate: {:?}", delta);
     }
 
     fn on_touchpad_pressure(
         &mut self,
-        device_id: DeviceId,
+        _device_id: DeviceId,
         mut pressure: f32,
         stage: i64,
     ) {
@@ -950,8 +950,8 @@ impl<T> Window<T> {
 
     fn on_axis_motion(
         &mut self,
-        device_id: DeviceId,
-        axis: winit::event::AxisId,
+        _device_id: DeviceId,
+        _axis: winit::event::AxisId,
         value: f64,
     ) {
         log::info!("Axis motion: {:?}", value);
@@ -982,7 +982,6 @@ impl<T> Window<T> {
     /// This initializes the render pipeline. It's called once at startup.
     fn create_render_pipeline(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         materials: &[Box<dyn Material>],
     ) -> wgpu::RenderPipeline {
         // FIXME: this function needs to be refactored to support multiple
