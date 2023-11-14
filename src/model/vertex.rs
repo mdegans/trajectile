@@ -3,7 +3,7 @@ use wgpu::VertexFormat;
 
 use crate::geometry::point::{vec2, vec3, vec4};
 
-/// Type that has an available [`VertexFormat`].
+/// Type that has an available [`wgpu::VertexFormat`].
 pub trait HasVertexFormat {
     const VERTEX_FORMAT: VertexFormat;
 
@@ -12,6 +12,8 @@ pub trait HasVertexFormat {
     }
 }
 
+/// Type that has a 'static slice of [`wgpu::VertexAttribute`]s (describing the
+/// layout of an vertex or instance).
 pub trait HasVertexAttributes {
     const VERTEX_ATTRIBUTES: &'static [wgpu::VertexAttribute];
 
@@ -20,6 +22,7 @@ pub trait HasVertexAttributes {
     }
 }
 
+/// Type that has a [`wgpu::VertexStepMode`] (vertex or instance).
 pub trait HasVertexStepMode {
     const VERTEX_STEP_MODE: wgpu::VertexStepMode;
 
@@ -28,6 +31,7 @@ pub trait HasVertexStepMode {
     }
 }
 
+/// Type that has a [`wgpu::BufferAddress`] (representing size of the type).
 pub trait HasArrayStride {
     const ARRAY_STRIDE: wgpu::BufferAddress;
 
@@ -44,6 +48,7 @@ where
         std::mem::size_of::<T>() as wgpu::BufferAddress;
 }
 
+/// Type that has a [`wgpu::VertexBufferLayout`].
 pub trait HasVertexBufferLayout:
     HasVertexAttributes + HasVertexStepMode + HasArrayStride
 {
@@ -59,6 +64,9 @@ pub trait HasVertexBufferLayout:
     }
 }
 
+/// Implement [`HasVertexBufferLayout`] for any type that implements
+/// [`HasVertexAttributes`], [`HasVertexStepMode`], [`HasArrayStride`], [`Pod`],
+/// and [`Zeroable`].
 impl<T> HasVertexBufferLayout for T where
     T: HasVertexAttributes
         + HasVertexStepMode
@@ -80,19 +88,13 @@ impl HasVertexFormat for vec2<f32> {
     const VERTEX_FORMAT: VertexFormat = VertexFormat::Float32x2;
 }
 
-/// A vertex with position, vertex color, and texture coordinates.
-///
-/// # Safety
-///
-/// This struct is marked as `Pod` and `Zeroable` because `Vector3` and
-/// `Vector2` are `Pod` and `Zeroable` and `repr(C)`, and that's in the docs and
-/// the version is pinned. If that ever changes, and some weird changes are made
-/// to these types, then this will need to be updated.
+/// A vertex with position, and uv coordinates. Color is per-instance data
+/// since color tiles are flat colored. If a gradient is ever needed, it can
+/// be added in the fragment shader from the UV coordinates, which are already
+/// a "gradient".
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
 pub struct DefaultVertex {
-    // If this layout changes, you need to update the vertex buffer layout
-    // below as well. Yes this code needs refactoring.
     pub position: vec2<f32>,
     pub uv_coords: vec2<f32>,
 }
@@ -115,6 +117,7 @@ impl HasVertexAttributes for DefaultVertex {
     ];
 }
 
+static_assertions::const_assert_eq!(std::mem::size_of::<DefaultVertex>(), 16);
 static_assertions::const_assert_eq!(DefaultVertex::VERTEX_ATTRIBUTES.len(), 2);
 
 impl HasVertexStepMode for DefaultVertex {

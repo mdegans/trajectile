@@ -391,24 +391,24 @@ mod tests {
         // A point in the Initial state can be created from an iterator.
         let mut initial = Point::from_iter([1.0, 2.0, 3.0]);
 
-        // A point in the Initial state can be mutated.
+        // A point in the Initial state can be written to.
         initial[0] = 4.0;
         initial[1] = 5.0;
         initial[2] = 6.0;
 
-        // A point in the Initial state can be indexed.
-        assert_eq!(initial[0], 1.0);
-        assert_eq!(initial[1], 2.0);
-        assert_eq!(initial[2], 3.0);
+        // A point in the Initial state can be read.
+        assert_eq!(initial[0], 4.0);
+        assert_eq!(initial[1], 5.0);
+        assert_eq!(initial[2], 6.0);
 
         // The inner array is also Deref'd, so this works too.
         assert_eq!(initial.get(3), None);
 
         // A Good, immutable point can be created from the initial point.
         let mut good = Point::try_from(initial).unwrap();
-        debug_assert!(good[0] == 1.0);
-        debug_assert!(good[1] == 2.0);
-        debug_assert!(good[2] == 3.0);
+        debug_assert!(good[0] == 4.0);
+        debug_assert!(good[1] == 5.0);
+        debug_assert!(good[2] == 6.0);
 
         // As well as directly from an array for convenience.
         good = [1.0, 2.0, 3.0].try_into().unwrap();
@@ -426,10 +426,11 @@ mod tests {
         assert_eq!(good[2], 3.0);
         assert_eq!(good.get(3), None);
 
-        // But mutating *will not compile*.
-        // _good[2] = 3.0;
+        // But attempting to mutate a Good point will not compile.
+        // Good[2] = 3.0;
 
-        // Good can once again become mutable by transitioning back to Initial.
+        // Good can once again become mutable by transitioning back into
+        // Initial.
         initial = good.into();
         initial[2] = 4.0;
         good = initial.try_into().unwrap();
@@ -438,7 +439,10 @@ mod tests {
         // Type annotations are not necessary, but may be required in some
         // cases. In these cases, `vec2`, `vec3`, and `vec4` can be used for
         // brevity. They are aliases for a point in the Good state.
-        let mut _good: vec3<f32> = [1.0, 2.0, 3.0].try_into().unwrap();
+        let mut good: vec3<f32> = [1.0, 2.0, 3.0].try_into().unwrap();
+        assert_eq!(good[0], 1.0);
+        assert_eq!(good[1], 2.0);
+        assert_eq!(good[2], 3.0);
 
         // Validation failure creates a Bad point which implements Error.
         let mut bad = Point::try_from([1.0, 2.0, f32::NAN]).unwrap_err();
@@ -450,14 +454,21 @@ mod tests {
         // state, the point is immutable and cannot be read, (other than through
         // the Debug implementation). This way Inf and NaN cannot propagate
         // accidentally and must be handled explicitly.
+        //
+        // Warning: In this state, the NaN and Inf values are preserved for
+        // debugging purposes and should probably be fixed before doing any
+        // calculations with the point. This way NaN and Inf can be used to
+        // descriminate between different kinds of errors. If it was set to
+        // some constant value, it would be impossible to tell the difference
+        // between NaN, Inf, and a valid constant value.
         initial = bad.try_into().unwrap();
         initial[2] = 3.0;
 
-        _good = initial.try_into().unwrap();
-        assert_eq!(_good[0], 1.0);
-        assert_eq!(_good[1], 2.0);
-        assert_eq!(_good[2], 3.0);
-        assert_eq!(_good.get(3), None);
+        good = initial.try_into().unwrap();
+        assert_eq!(good[0], 1.0);
+        assert_eq!(good[1], 2.0);
+        assert_eq!(good[2], 3.0);
+        assert_eq!(good.get(3), None);
 
         // And test that the error type, which wraps the argument, is correct.
 
@@ -466,10 +477,10 @@ mod tests {
         assert_eq!(initial[2], 3.0);
 
         // We have fixed the point, so it can be converted to a Good point.
-        _good = initial.try_into().unwrap();
-
-        // Attempting to mutate a Good point will not compile.
-        // Good[2] = 3.0;
+        good = initial.try_into().unwrap();
+        assert_eq!(good[0], 1.0);
+        assert_eq!(good[1], 2.0);
+        assert_eq!(good[2], 3.0);
 
         // Test with an inGood point due to infinity.
         match Point::try_from([1.0, 2.0, f32::INFINITY]) {
