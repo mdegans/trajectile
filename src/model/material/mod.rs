@@ -211,9 +211,8 @@ pub trait Material {
         label: std::borrow::Cow<'static, str>,
         device: &Device,
         queue: &wgpu::Queue,
-    ) -> ImageResult<(texture::Texture, wgpu::BindGroup)> {
-        let texture = self.create_diffuse_texture(label, device, queue)?;
-
+        texture: &texture::Texture,
+    ) -> wgpu::BindGroup {
         let layout = self.diffuse_bind_group_layout(device);
 
         let label = format!("{} diffuse bind group", self.label());
@@ -233,6 +232,6 @@ pub trait Material {
             ],
         });
 
-        Ok((texture, bind_group))
+        bind_group
     }
 }

@@ -305,10 +305,7 @@ impl<T> AppState<T> {
                 }
             }
             Event::SubTextureFreed { .. } | Event::SubTextureWrite { .. } => {
-                self.ephemeral
-                    .atlas
-                    .as_mut()
-                    .map(|atlas| atlas.handle_event(&window.queue, app_event));
+                window.atlas.handle_event(&window.queue, app_event);
             }
             Event::SubTextureReady { sub_texture } => {
                 todo!("Handle SubTextureReady");
@@ -599,6 +596,8 @@ pub struct WindowState<T: 'static> {
     /// are ordered, but the position and buttons themselves are atomic, so
     /// for example, the x and y position are always from the same event.
     cursor: Cursor,
+    /// Texture Atlas
+    atlas: atlas::Atlas<T>,
     /// !!! must be last !!!
     ///
     /// Per `wgpu` docs and [rust docs], which I trust.
@@ -723,6 +722,8 @@ impl<T> WindowState<T> {
             .map(|win| (win[0] + win[1]) / 2.0)
             .collect();
 
+        let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
+
         Ok(Self {
             last_window_event: Instant::now(),
             surface,
@@ -745,7 +746,8 @@ impl<T> WindowState<T> {
             has_focus: false,
             snap_to_selected: true,
             window_uniform_buffer,
-            gpu_plane: plane.to_gpu(&device, &queue).unwrap(),
+            gpu_plane: plane.to_gpu(&device, &queue, &atlas.texture).unwrap(),
+            atlas,
             instances,
             instance_buffer,
             queue,
@@ -1385,10 +1387,13 @@ impl<T> WindowState<T> {
     fn on_touchpad_pressure(
         &mut self,
         device_id: DeviceId,
-        pressure: f32,
+        mut pressure: f32,
         stage: i64,
     ) {
         log::info!("Touchpad (pressure, stage): ({pressure:?}, {stage:?})");
+        if stage == 2 {
+            pressure += 1.0;
+        }
         self.window_uniform.touchpad_pressure = pressure * stage as f32;
     }
 
@@ -1528,7 +1533,7 @@ impl<T> WindowState<T> {
             // for whatever reason, so the event loop spins and uses 100% CPU.
             std::thread::sleep(Duration::from_millis(100));
             // What I really want to do is block until we're revealed again,
-            // but I haven't found a way to do that, but for now this is fine.
+            // but I haven't found a way to do that, but for w this is fine.
             //
             // Does not appear to wait until the next event:
             // return Ok(ControlFlow::Poll);

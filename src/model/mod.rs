@@ -58,7 +58,6 @@ impl<'v, 'i, V, I> From<(Mesh<'v, 'i, V, I>, Box<dyn Material>)>
 }
 
 pub struct MaterialData {
-    pub diffuse_texture: Option<texture::Texture>,
     pub diffuse_bind_group: Option<wgpu::BindGroup>,
 }
 
@@ -105,6 +104,7 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
         &self,
         device: &Device,
         queue: &Queue,
+        texture: &texture::Texture,
     ) -> ImageResult<GpuModel<state::Good, mesh::IndexU16>>
     where
         V: HasVertexBufferLayout + Pod,
@@ -122,11 +122,13 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
             .iter()
             .map(|material| {
                 let label = format!("{}-{}", self.label, material.label());
-                let (texture, bind_group) = material
-                    .diffuse_bind_group(label.into(), device, queue)
-                    .unwrap();
+                let bind_group = material.diffuse_bind_group(
+                    label.into(),
+                    device,
+                    queue,
+                    texture,
+                );
                 MaterialData {
-                    diffuse_texture: Some(texture),
                     diffuse_bind_group: Some(bind_group),
                 }
             })
