@@ -13,6 +13,7 @@ use crate::object::{
     state::{self, State},
     Object,
 };
+
 use material::{DefaultMaterial, Material};
 use mesh::{GpuMesh, Mesh};
 use vertex::HasVertexBufferLayout;
@@ -72,18 +73,6 @@ impl<S: State, I> GpuModel<S, I> {}
 
 /// A [`Model`] is an [`Object`] with [`ModelData`].
 pub type Model<'v, 'i, S, V, I> = Object<S, ModelData<'v, 'i, V, I>, f32>;
-
-/// A [`Model`] in the [`Good`] state with a static lifetime.
-///
-/// [`Good`]: crate::object::state::Good
-/// [`State`]: crate::object::state::State
-pub type StaticModel = Model<
-    'static,
-    'static,
-    state::Good,
-    crate::model::vertex::DefaultVertex,
-    u16,
->;
 
 impl<'i, 'v, S, V, I> HasMaterials for Model<'i, 'v, S, V, I>
 where

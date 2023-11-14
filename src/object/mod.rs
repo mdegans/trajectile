@@ -1,5 +1,3 @@
-use bytemuck::{Pod, Zeroable};
-use serde::{Deserialize, Serialize};
 use wgpu::Device;
 
 use crate::geometry::point::vec3;
@@ -11,16 +9,7 @@ trait Renderable {
     fn render(&self, device: &Device);
 }
 
-/// An object in the scene.
-///
-/// This is a wrapper around some data (a [`ModelData`], a [`LightData`], etc)
-/// and puts the transform as the first field.
-// Copilot me suggested: This is so that we can use the same [`wgpu::Buffer`]
-// for all objects in the scene. which isn't a terrible idea at all and we can
-// make it happen together.
-//
-// TODO: Implement `HasVertexBufferLayout` for `Object` so that we can use the
-// same buffer for all objects in the scene.
+/// An `Object` wraps a `T` with transform data and a [`State`].
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub struct Object<S, T, F>
@@ -66,49 +55,6 @@ where
     }
 }
 
-impl<S, T, F> Serialize for Object<S, T, F>
-where
-    S: state::State,
-    T: Serialize,
-    F: Serialize + Pod,
-{
-    fn serialize<Ser>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error>
-    where
-        Ser: serde::Serializer,
-    {
-        use serde::ser::SerializeStruct;
-
-        let mut state = serializer.serialize_struct("Object", 5)?;
-        state.serialize_field("location", &self.location)?;
-        state.serialize_field("rotation", &self.rotation)?;
-        state.serialize_field("scale", &self.scale)?;
-        state.serialize_field("data", &self.data)?;
-        state.serialize_field("state", &self.state)?;
-        state.end()
-    }
-}
-
-impl<S, T, F> Object<S, T, F>
-where
-    S: state::State,
-{
-    pub fn new(
-        location: vec3<F>,
-        rotation: vec3<F>,
-        scale: vec3<F>,
-        data: T,
-    ) -> Self {
-        Self {
-            label: std::borrow::Cow::Borrowed(std::any::type_name::<T>()),
-            location,
-            rotation,
-            scale,
-            data,
-            state: std::marker::PhantomData,
-        }
-    }
-}
-
 /// Provides the [`visible`] and [`hidden`] methods to check object visibility.
 /// Objects that aren't visible are not rendered.
 ///
@@ -140,8 +86,4 @@ where
             self.data.render(device);
         }
     }
-}
-
-pub trait ToGpu {
-    fn to_gpu(&self, device: &Device) -> wgpu::Buffer;
 }

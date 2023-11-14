@@ -17,7 +17,6 @@ use winit::{
 };
 
 use crate::{
-    cursor::Cursor,
     geometry::{point::vec2, BBox, Point},
     model::{
         material::{Material, TileMaterial},
@@ -149,12 +148,6 @@ pub struct Window<T: 'static> {
     render_pipeline: wgpu::RenderPipeline,
     /// The 2D renderer.
     proxy: EventLoopProxy<crate::app::Event<T>>,
-    /// The cursor. Holds the cursor position and button state.
-    ///
-    /// It is not guaranteed that the state of the position and the buttons
-    /// are ordered, but the position and buttons themselves are atomic, so
-    /// for example, the x and y position are always from the same event.
-    cursor: Cursor,
     /// Texture Atlas
     pub(crate) atlas: atlas::Atlas<T>,
     /// !!! must be last !!!
@@ -289,7 +282,6 @@ impl<T> Window<T> {
             config,
             frame_num: 0,
             last_frame_instant: Instant::now() - Duration::from_secs(1),
-            cursor: Cursor::default(),
             old_cursor_pos: (
                 Instant::now(),
                 winit::dpi::PhysicalPosition::new(0.0, 0.0),
@@ -750,11 +742,6 @@ impl<T> Window<T> {
         position: PhysicalPosition<f64>,
     ) {
         log::debug!("Cursor moved: {:?}", position);
-        // Update the position of the cursor. This is an atomic cursor that is
-        // safe to be shared across threads and is guaranteed to outlive all
-        // other threads. It is not guaranteed that the cursor's position
-        self.cursor
-            .update_position(position.to_logical(self.scale_factor));
 
         // Update the cursor position in the window uniform. These coordinates
         // match the fragment shader's coordinate system.
@@ -857,10 +844,12 @@ impl<T> Window<T> {
                         Touch {
                             device_id,
                             phase: TouchPhase::Started,
-                            location: self
-                                .cursor
-                                .position()
-                                .to_physical(self.scale_factor),
+                            location: PhysicalPosition::from_logical(
+                                LogicalPosition::<f32>::from(
+                                    self.window_uniform.cursor_position,
+                                ),
+                                self.scale_factor,
+                            ),
                             force: None,
                             id: 0,
                         },

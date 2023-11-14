@@ -24,11 +24,7 @@ impl Material for TileMaterial {
     }
 }
 
-/// A [`Material`] is a set of textures and parameters that describe how a
-/// [`Model`] should be rendered.
-///
-/// Any `load` methods may perform blocking I/O. They will be called from an
-/// asset loading thread pool.
+/// A [`Material`] describes how a [`Model`] should be rendered.
 ///
 /// [`Model`]: crate::model::Model
 pub trait Material {

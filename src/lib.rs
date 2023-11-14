@@ -1,4 +1,3 @@
-pub(crate) mod cursor;
 pub(crate) mod geometry;
 pub(crate) mod input;
 pub(crate) mod menu;
