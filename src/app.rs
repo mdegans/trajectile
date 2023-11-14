@@ -68,13 +68,18 @@ pub enum Event<T: 'static> {
     SubTextureReleased { sub_texture: atlas::SubTexture<T> },
     /// [`App`] handles this by routing it to the [`atlas::Atlas`].
     SubTextureWrite {
+        /// The [`atlas::SubTexture`] that will be written to.
         sub_texture: atlas::SubTexture<T>,
+        /// The image to write to the [`atlas::SubTexture`].
         image: image::DynamicImage,
     },
     /// [`SubTexture`] has been loaded. This is sent from the [`atlas::Atlas`]
     /// when a [`SubTexture`] has sucessfully written to.
     SubTextureReady {
+        /// The [`atlas::SubTexture`] that was written to.
         sub_texture: atlas::SubTexture<T>,
+        /// The [`image::DynamicImage`] that was copied to the
+        /// [`atlas::SubTexture`].
         image: image::DynamicImage,
     },
     /// An [`Asset`] has been loaded
@@ -182,7 +187,7 @@ impl<T> AppState<T> {
                 );
             }
             Event::Click {
-                device_id,
+                device_id: _,
                 position,
             } => {
                 log::info!(
@@ -192,7 +197,7 @@ impl<T> AppState<T> {
                 );
             }
             Event::Flick {
-                device_id,
+                device_id: _,
                 position,
                 x_pps: pps_x,
                 y_pps: pps_y,
@@ -204,7 +209,7 @@ impl<T> AppState<T> {
                 );
             }
             Event::DragDrop {
-                device_id,
+                device_id: _,
                 from,
                 to,
             } => {
