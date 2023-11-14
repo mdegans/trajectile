@@ -3,86 +3,17 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use winit::{
     dpi::PhysicalPosition,
-    event::{DeviceId, Touch},
+    event::Touch,
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
     window::WindowBuilder,
 };
 
 use crate::{
+    input::detect_click_flick_drag_drop,
     menu::Menu,
     model::texture::atlas::{self},
     window::Window,
 };
-
-/// The maximum length of a click in number of points. If the mouse is not moved
-/// more than this number of events in between press and release, it's
-/// considered a click.
-const CLICK_MAX_LEN: usize = 20;
-
-/// The minimum velocity in pixels per second to be considered a flick. A flick
-/// is more than `CLICK_MAX_LEN` points with a velocity greater than this.
-const FLICK_MIN_VELOCITY: f64 = 100000.0;
-
-/// Detect a click, flick, or drag and drop from a stroke. This always returns
-/// an [`AppEvent`].
-fn detect_click_flick_drag_drop<T>(
-    device_id: &DeviceId,
-    stroke: &Vec<(Instant, Touch)>,
-) -> Event<T> {
-    log::info!("Stroke with {} elements detected.", stroke.len());
-
-    let is_click = stroke.len() < CLICK_MAX_LEN;
-
-    if is_click {
-        return Event::Click {
-            device_id: device_id.clone(),
-            // The initial position of the stroke
-            // is the position of the click.
-            position: stroke[0].1.location,
-        };
-    } else {
-        // Stroke has length. Does it have velocity at the end?
-        // We only consider the last 5 points of the stroke, since
-        // if it's not a click, we have at least 5 points.
-        let last = stroke.last().unwrap();
-        let fifth_to_last = stroke.get(stroke.len() - CLICK_MAX_LEN).unwrap();
-        let duration = last.0.duration_since(fifth_to_last.0);
-
-        let pps_x = (last.1.location.x - fifth_to_last.1.location.x)
-            / duration.as_secs_f64();
-        let pps_y = (last.1.location.y - fifth_to_last.1.location.y)
-            / duration.as_secs_f64();
-
-        let d = (pps_x * pps_x + pps_y * pps_y).sqrt();
-        let v = d / duration.as_secs_f64();
-        log::info!("Stroke velocity: {:?}", v);
-        if v > FLICK_MIN_VELOCITY {
-            return Event::Flick {
-                device_id: device_id.clone(),
-                // So, in the event of a flick of high velocity, the last
-                // location isn't accurate, so we use the second to last if it
-                // exists, and it must because if we're here, we have at least 5
-                // points.
-                //
-                // This is a cheap heuristic and probably won't work as well on
-                // all devices since the lag won't be the same anywhere.
-                position: stroke[stroke.len() - 2].1.location,
-                x_pps: pps_x,
-                y_pps: pps_y,
-            };
-        } else {
-            return Event::DragDrop {
-                device_id: device_id.clone(),
-                from: stroke[0].1.location,
-                // unwrap can never panic here because if we have reached this
-                // point we have at least CLICK_MAX_LEN points which is more
-                // than 1. TODO: static assert that CLICK_MAX_LEN is more than
-                // 1.
-                to: stroke.last().unwrap().1.location,
-            };
-        }
-    }
-}
 
 /// The [`App`] event type where T is the user event type when
 /// [`App::with_user_event`] is used.
@@ -304,7 +235,7 @@ impl<T> App<T> {
         App::from_loop_and_window_state(event_loop, window_state)
     }
 
-    /// Create a new [`App`] from a [`WindowState`].
+    /// Create a new [`App`] from a [`Window`].
     pub fn from_window_state(
         window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -313,17 +244,8 @@ impl<T> App<T> {
         Self::from_loop_and_window_state(event_loop, window_state)
     }
 
-    /// Create a new [`App`] from a [`Window`]. This is the only entrypoint
-    /// that works on web.
-    ///
-    /// This is the choice if you want to change the window title or whatever.
-    ///
-    /// This also works on desktop if you want to pointlessly run an async
-    /// runtime on top of the existing event loop. Do start threads and use
-    /// channels. Yes cleanup is a nightmare, but constant context switching is
-    /// worse. Async is nice for a web server, but not for a desktop app or a
-    /// game. Managing state is easier if the app is hierarchical and
-    /// synchronous, using worker threads for parallelism.
+    /// Create a new [`App`] from a [`winit::window::Window`]. This is the only
+    /// entrypoint that works on web.
     pub async fn from_window(
         window: winit::window::Window,
     ) -> Result<Self, Box<dyn std::error::Error>> {

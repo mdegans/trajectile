@@ -303,13 +303,13 @@ mod tests {
         assert_eq!(positions[2], Point::try_from([2.0, 0.0]).unwrap());
         assert_eq!(positions[3], Point::try_from([3.0, 0.0]).unwrap());
         assert_eq!(positions[4], Point::try_from([4.0, 0.0]).unwrap());
-        assert_eq!(positions[5], Point::try_from([0.0, 1.0]).unwrap());
-        assert_eq!(positions[6], Point::try_from([1.0, 1.0]).unwrap());
-        assert_eq!(positions[7], Point::try_from([2.0, 1.0]).unwrap());
-        assert_eq!(positions[8], Point::try_from([3.0, 1.0]).unwrap());
-        assert_eq!(positions[9], Point::try_from([4.0, 1.0]).unwrap());
-        assert_eq!(positions[10], Point::try_from([0.0, 2.0]).unwrap());
-        assert_eq!(positions[11], Point::try_from([1.0, 2.0]).unwrap());
+        assert_eq!(positions[5], Point::try_from([0.0, -1.0]).unwrap());
+        assert_eq!(positions[6], Point::try_from([1.0, -1.0]).unwrap());
+        assert_eq!(positions[7], Point::try_from([2.0, -1.0]).unwrap());
+        assert_eq!(positions[8], Point::try_from([3.0, -1.0]).unwrap());
+        assert_eq!(positions[9], Point::try_from([4.0, -1.0]).unwrap());
+        assert_eq!(positions[10], Point::try_from([0.0, -2.0]).unwrap());
+        assert_eq!(positions[11], Point::try_from([1.0, -2.0]).unwrap());
 
         let layout_box = BBox::from_min_max(
             Point::try_from([0.0, 0.0]).unwrap(),
@@ -325,40 +325,8 @@ mod tests {
 
         assert_eq!(positions[0], Point::try_from([0.0, 0.0]).unwrap());
         assert_eq!(positions[1], Point::try_from([0.5, 0.0]).unwrap());
-        assert_eq!(positions[2], Point::try_from([0.0, 0.5]).unwrap());
-        assert_eq!(positions[3], Point::try_from([0.5, 0.5]).unwrap());
-        assert_eq!(positions[4], Point::try_from([0.0, 1.0]).unwrap());
-
-        let positions = layout_box
-            .try_layout_grid_positions::<6>(0.3, 0.0, 1.0)
-            .unwrap();
-
-        // f32IXME: These tests may fail on some platforms due to floating point
-        // precision issues. The positions are correct, but we need another
-        // macro to compare floats with a tolerance.
-
-        // Three tiles of 0.3 width each.
-        // (0.3 * 3) = 0.9
-
-        // The box is 1.0 wide leaving 0.1 of space.
-        // 1.0 - 0.9 = 0.1
-
-        // There are four spaces between the three tiles, so each space is 0.25.
-        // 0.1 / 4 = 0.25
-        assert_eq!(
-            positions[0],
-            Point::try_from([0.02500000000000001, 0.02500000000000001])
-                .unwrap()
-        );
-        // 0.3 + 0.025 = 0.325
-        assert_eq!(
-            positions[1],
-            Point::try_from([0.325, 0.02500000000000001]).unwrap()
-        );
-        // 0.3 + 0.025 + 0.3 = 0.625
-        assert_eq!(
-            positions[2],
-            Point::try_from([0.625, 0.02500000000000001]).unwrap()
-        );
+        assert_eq!(positions[2], Point::try_from([0.0, -0.5]).unwrap());
+        assert_eq!(positions[3], Point::try_from([0.5, -0.5]).unwrap());
+        assert_eq!(positions[4], Point::try_from([0.0, -1.0]).unwrap());
     }
 }

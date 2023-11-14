@@ -166,11 +166,7 @@ impl HasVertexStepMode for DefaultInstance {
 
 #[cfg(test)]
 mod tests {
-    use wgpu::{
-        VertexAttribute, VertexBufferLayout, VertexFormat::*, VertexStepMode,
-    };
-
-    use super::*;
+    use wgpu::{VertexAttribute, VertexBufferLayout, VertexStepMode};
 
     #[test]
     fn test_colored_vertex() {
@@ -178,28 +174,20 @@ mod tests {
         assert_eq!(
             DefaultVertex::vertex_buffer_layout(),
             VertexBufferLayout {
-                array_stride: 32,
+                array_stride: 16,
                 step_mode: VertexStepMode::Vertex,
                 attributes: &[
                     VertexAttribute {
-                        format: Float32x3,
+                        format: vec2::<f32>::VERTEX_FORMAT,
                         offset: 0,
                         shader_location: 0
                     },
                     VertexAttribute {
-                        format: Float32x3,
-                        offset: std::mem::size_of::<vec3<f32>>()
+                        format: vec2::<f32>::VERTEX_FORMAT,
+                        offset: std::mem::size_of::<vec2<f32>>()
                             as wgpu::BufferAddress,
-                        shader_location: 1
-                    },
-                    VertexAttribute {
-                        format: Float32x2,
-                        offset: std::mem::size_of::<vec3<f32>>()
-                            as wgpu::BufferAddress
-                            + std::mem::size_of::<vec3<f32>>()
-                                as wgpu::BufferAddress,
                         shader_location: 2
-                    }
+                    },
                 ]
             }
         );
