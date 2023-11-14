@@ -1,5 +1,4 @@
-use image::{DynamicImage, ImageResult};
-use wgpu::{Device, Queue, ShaderModuleDescriptor};
+use wgpu::{Device, ShaderModuleDescriptor};
 
 use super::texture;
 
@@ -15,33 +14,6 @@ pub struct TileMaterial;
 impl Material for TileMaterial {
     fn load_shader_source(&self) -> wgpu::ShaderSource {
         wgpu::ShaderSource::Wgsl(include_str!("tile_material.wgsl").into())
-    }
-
-    fn load_diffuse_image(&self) -> ImageResult<DynamicImage> {
-        let mut tilemap = image::RgbaImage::new(4096, 4096);
-        let width = f64::from(tilemap.width());
-        let height = f64::from(tilemap.height());
-
-        for (x, y, pixel) in tilemap.enumerate_pixels_mut() {
-            // Draw gradient with border every 16 pixels expanding from the
-            // top-left corner.
-            let r = f64::from(if (x + 1) % 16 == 0 {
-                255.0
-            } else {
-                (x as f64 / width) * 255.0
-            });
-            let g = f64::from(if (x + 1) % 16 == 0 {
-                255.0
-            } else {
-                (y as f64 / height) * 255.0
-            });
-            pixel[0] = r as u8;
-            pixel[1] = g as u8;
-            pixel[2] = 0;
-            pixel[3] = 255;
-        }
-
-        Ok(DynamicImage::ImageRgba8(tilemap))
     }
 
     /// The tile material uses a linear filter for minification to make the
@@ -84,18 +56,6 @@ pub trait Material {
     /// Load the shader module.
     fn load_shader_module(&self, device: &Device) -> wgpu::ShaderModule {
         device.create_shader_module(self.load_shader_module_descriptor())
-    }
-
-    /// Load the encoded diffuse data. `png` and `jpg` are supported.
-    fn load_diffuse_bytes(&self) -> &[u8] {
-        include_bytes!("default_material_diffuse.png")
-    }
-
-    /// Try to decode any [`diffuse_bytes`] into an image.
-    ///
-    /// [`diffuse_bytes`]: Material::diffuse_bytes
-    fn load_diffuse_image(&self) -> ImageResult<DynamicImage> {
-        image::load_from_memory(self.load_diffuse_bytes())
     }
 
     /// Diffuse texture usage.
@@ -143,26 +103,6 @@ pub trait Material {
         }
     }
 
-    /// Create diffuse texture, if any
-    fn create_diffuse_texture(
-        &self,
-        label: std::borrow::Cow<'static, str>,
-        device: &Device,
-        queue: &Queue,
-    ) -> ImageResult<texture::Texture> {
-        let image = self.load_diffuse_image()?;
-
-        texture::Texture::from_image_full(
-            label,
-            device,
-            queue,
-            &image,
-            &self.sampler_desc(),
-            self.diffuse_texture_usage(),
-            self.diffuse_view_formats(),
-        )
-    }
-
     fn diffuse_bind_group_layout_descriptor(
         &self,
     ) -> wgpu::BindGroupLayoutDescriptor {
@@ -206,11 +146,12 @@ pub trait Material {
 
     /// Start copying the diffuse texture to the GPU and return the [`Texture`]
     /// and associated [`BindGroup`].
+    ///
+    /// [`Texture`]: crate::model::texture::Texture
+    /// [`BindGroup`]: wgpu::BindGroup
     fn diffuse_bind_group(
         &self,
-        label: std::borrow::Cow<'static, str>,
         device: &Device,
-        queue: &wgpu::Queue,
         texture: &texture::Texture,
     ) -> wgpu::BindGroup {
         let layout = self.diffuse_bind_group_layout(device);

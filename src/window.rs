@@ -305,7 +305,7 @@ impl<T> Window<T> {
             has_focus: false,
             snap_to_selected: true,
             window_uniform_buffer,
-            gpu_plane: plane.to_gpu(&device, &queue, &atlas.texture).unwrap(),
+            gpu_plane: plane.to_gpu(&device, &atlas.texture).unwrap(),
             atlas,
             instances,
             instance_buffer,

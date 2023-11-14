@@ -1,6 +1,6 @@
 use bytemuck::Pod;
 use image::ImageResult;
-use wgpu::{Device, Queue};
+use wgpu::Device;
 
 pub mod material;
 pub mod mesh;
@@ -103,7 +103,6 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
     pub fn to_gpu(
         &self,
         device: &Device,
-        queue: &Queue,
         texture: &texture::Texture,
     ) -> ImageResult<GpuModel<state::Good, mesh::IndexU16>>
     where
@@ -121,13 +120,7 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
             .materials
             .iter()
             .map(|material| {
-                let label = format!("{}-{}", self.label, material.label());
-                let bind_group = material.diffuse_bind_group(
-                    label.into(),
-                    device,
-                    queue,
-                    texture,
-                );
+                let bind_group = material.diffuse_bind_group(device, texture);
                 MaterialData {
                     diffuse_bind_group: Some(bind_group),
                 }

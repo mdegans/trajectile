@@ -388,37 +388,31 @@ mod tests {
 
     #[test]
     fn test_point_example() {
-        // A point can be created from an iterator in the Initial state.
+        // A point in the Initial state can be created from an iterator.
         let mut initial = Point::from_iter([1.0, 2.0, 3.0]);
+
+        // A point in the Initial state can be mutated.
+        initial[0] = 4.0;
+        initial[1] = 5.0;
+        initial[2] = 6.0;
 
         // A point in the Initial state can be indexed.
         assert_eq!(initial[0], 1.0);
         assert_eq!(initial[1], 2.0);
         assert_eq!(initial[2], 3.0);
 
-        // A point in the `Initial state can be *indexed* mutably.
-        initial[0] = 4.0;
-        initial[1] = 5.0;
-        initial[2] = 6.0;
-
-        // The inner array is also Deref'd, so this works too. DerefMut might be
-        // added later, since in the Initial state, the point is mutable.
-        // NOTE(mdegas) I can't use `pub` since it would change the visibility
-        // of the underlying array even in the Good state, where it has to be
-        // immutable.
+        // The inner array is also Deref'd, so this works too.
         assert_eq!(initial.get(3), None);
 
         // A Good, immutable point can be created from the initial point.
-        // TryFrom is used to transition into the next best possible state
-        // except in cases such as the `Bad` or `Inexistent` states, where
-        // the point is in a hazardous or undefined state.
-        let mut good = Point::try_from(initial.clone()).unwrap();
+        let mut good = Point::try_from(initial).unwrap();
 
         // As well as directly from an array for convenience.
         good = [1.0, 2.0, 3.0].try_into().unwrap();
 
-        // Good can once again become mutable.
-        initial = good.into();
+        // Only Good points can be assigned to Good points, because they're
+        // actually different types.
+        good = Point::try_from([1.0, 2.0, 3.0]).unwrap();
 
         // Indexing still works.
         assert_eq!(good[0], 1.0);
@@ -426,41 +420,38 @@ mod tests {
         assert_eq!(good[2], 3.0);
         assert_eq!(good.get(3), None);
 
-        // But indexing mutably does not (because class invariants would could
-        // be broken).
-        // Good[0] = 4.0;
+        // But mutating *will not compile*.
+        // _good[2] = 3.0;
 
-        // If the point is not Good, it will be in the bad state which doubles
-        // as an error type.
+        // Good can once again become mutable by transitioning back to Initial.
+        initial = good.into();
+        initial[2] = 4.0;
+        good = initial.try_into().unwrap();
+        assert_eq!(good[2], 4.0);
+
+        // Type annotations are not necessary, but may be required in some
+        // cases. In these cases, `vec2`, `vec3`, and `vec4` can be used for
+        // brevity. They are aliases for a point in the Good state.
+        let mut _good: vec3<f32> = [1.0, 2.0, 3.0].try_into().unwrap();
+
+        // Validation failure creates a Bad point which implements Error.
         let mut bad = Point::try_from([1.0, 2.0, f32::NAN]).unwrap_err();
-
-        // The type of "bad" is now Point<Bad, f32, 3>, which is an error type.
         assert_eq!(format!("{}", bad), "[1.0, 2.0, NaN] is not a Good Point.");
         bad = Point::try_from([1.0, 2.0, f32::INFINITY]).unwrap_err();
         assert_eq!(format!("{}", bad), "[1.0, 2.0, inf] is not a Good Point.");
 
         // The bad point can be converted back into an initial point. In the Bad
         // state, the point is immutable and cannot be read, (other than through
-        // the Debug implementation). This way Inf and NaN cannot propagate and
-        // cause undefined behavior.
+        // the Debug implementation). This way Inf and NaN cannot propagate
+        // accidentally and must be handled explicitly.
         initial = bad.try_into().unwrap();
         initial[2] = 3.0;
 
-        good = initial.clone().try_into().unwrap();
-        assert_eq!(good[0], 1.0);
-        assert_eq!(good[1], 2.0);
-        assert_eq!(good[2], 3.0);
-        assert_eq!(good.get(3), None);
-
-        // But assignment by index does not, or any methods that mutate the
-        // underlying array.
-        //
-        // Good[2] = 3.0;
-        // Good.get_mut(0);
-
-        // Only Good points can be assigned to Good points, because they're
-        // actually different types.
-        good = Point::try_from([1.0, 2.0, 3.0]).unwrap();
+        _good = initial.try_into().unwrap();
+        assert_eq!(_good[0], 1.0);
+        assert_eq!(_good[1], 2.0);
+        assert_eq!(_good[2], 3.0);
+        assert_eq!(_good.get(3), None);
 
         // And test that the error type, which wraps the argument, is correct.
 
@@ -469,7 +460,7 @@ mod tests {
         assert_eq!(initial[2], 3.0);
 
         // We have fixed the point, so it can be converted to a Good point.
-        good = initial.try_into().unwrap();
+        _good = initial.try_into().unwrap();
 
         // Attempting to mutate a Good point will not compile.
         // Good[2] = 3.0;
