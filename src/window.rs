@@ -13,7 +13,7 @@ use winit::{
         WindowEvent,
     },
     event_loop::{ControlFlow, EventLoopProxy},
-    window::{Theme, Window, WindowId},
+    window::{Theme, WindowId},
 };
 
 use crate::{
@@ -42,10 +42,10 @@ const SCALE_SNAP_POINTS: [f32; 6] = [
     1.0,
 ];
 
-/// Window uniforms to pass to the shader.
+/// Window uniform to pass to the shader.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct WindowUniform {
+struct Uniform {
     /// Cursor logical position.
     cursor_position: [f32; 2],
     /// This u8x4 contains the
@@ -66,7 +66,7 @@ struct WindowUniform {
     scroll_offset: f32,
 }
 
-impl Default for WindowUniform {
+impl Default for Uniform {
     fn default() -> Self {
         Self {
             cursor_position: [0.0, 0.0],
@@ -83,7 +83,7 @@ impl Default for WindowUniform {
 /// The state of the window and its resources, but not the app data or renderer.
 ///
 /// This is adapted from wgpu docs.
-pub struct WindowState<T: 'static> {
+pub struct Window<T: 'static> {
     surface: wgpu::Surface,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -109,7 +109,7 @@ pub struct WindowState<T: 'static> {
     /// If the window has focus.
     has_focus: bool,
     /// WindowUniform on CPU side.
-    window_uniform: WindowUniform,
+    window_uniform: Uniform,
     /// The window uniform buffer.
     window_uniform_buffer: wgpu::Buffer,
     /// Window bind group.
@@ -172,12 +172,12 @@ pub struct WindowState<T: 'static> {
     /// on the order of initialization. - mdegans
     ///
     /// [rust docs]: https://doc.rust-lang.org/reference/destructors.html
-    window: Window,
+    window: winit::window::Window,
 }
 
-impl<T> WindowState<T> {
+impl<T> Window<T> {
     pub async fn new(
-        window: Window,
+        window: winit::window::Window,
         proxy: EventLoopProxy<crate::app::Event<T>>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let size = window.inner_size();
@@ -246,12 +246,12 @@ impl<T> WindowState<T> {
             Self::create_render_pipeline(&device, &queue, plane.materials());
 
         // window uninform stuff to pass some window state to the shader.
-        let window_uniform = WindowUniform::default();
+        let window_uniform = Uniform::default();
 
         let window_uniform_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Window Uniform Buffer"),
-                contents: bytemuck::cast_slice(&[WindowUniform::default()]),
+                contents: bytemuck::cast_slice(&[Uniform::default()]),
                 usage: wgpu::BufferUsages::UNIFORM
                     | wgpu::BufferUsages::COPY_DST,
             });
@@ -403,7 +403,7 @@ impl<T> WindowState<T> {
     }
 
     /// Return an immutable reference to the underlying Window.
-    pub fn window(&self) -> &Window {
+    pub fn window(&self) -> &winit::window::Window {
         &self.window
     }
 

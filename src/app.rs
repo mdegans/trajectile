@@ -1,38 +1,17 @@
-use std::{
-    collections::{hash_map, HashMap},
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
-use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
-use wgpu::{util::DeviceExt, Queue};
 use winit::{
-    dpi::{LogicalPosition, PhysicalPosition},
-    event::{
-        DeviceId, ElementState, Ime, KeyboardInput, ModifiersState,
-        MouseButton, MouseScrollDelta, Touch, TouchPhase, VirtualKeyCode,
-        WindowEvent,
-    },
+    dpi::PhysicalPosition,
+    event::{DeviceId, Touch},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
-    window::{Theme, Window, WindowBuilder, WindowId},
+    window::WindowBuilder,
 };
 
 use crate::{
-    cursor::Cursor,
-    geometry::{
-        b_box::BBox,
-        point::{vec2, Point},
-    },
     menu::Menu,
-    model::{
-        material::{Material, TileMaterial},
-        mesh::{self, primitives::TILE_1X1_BLACK, HasIndexFormat},
-        texture::atlas::{self},
-        vertex::{DefaultInstance, DefaultVertex, HasVertexBufferLayout},
-        GpuModel, HasMaterials,
-    },
-    object::state,
-    window::WindowState,
+    model::texture::atlas::{self},
+    window::Window,
 };
 
 /// The maximum length of a click in number of points. If the mouse is not moved
@@ -43,6 +22,67 @@ const CLICK_MAX_LEN: usize = 20;
 /// The minimum velocity in pixels per second to be considered a flick. A flick
 /// is more than `CLICK_MAX_LEN` points with a velocity greater than this.
 const FLICK_MIN_VELOCITY: f64 = 100000.0;
+
+/// Detect a click, flick, or drag and drop from a stroke. This always returns
+/// an [`AppEvent`].
+fn detect_click_flick_drag_drop<T>(
+    device_id: &DeviceId,
+    stroke: &Vec<(Instant, Touch)>,
+) -> Event<T> {
+    log::info!("Stroke with {} elements detected.", stroke.len());
+
+    let is_click = stroke.len() < CLICK_MAX_LEN;
+
+    if is_click {
+        return Event::Click {
+            device_id: device_id.clone(),
+            // The initial position of the stroke
+            // is the position of the click.
+            position: stroke[0].1.location,
+        };
+    } else {
+        // Stroke has length. Does it have velocity at the end?
+        // We only consider the last 5 points of the stroke, since
+        // if it's not a click, we have at least 5 points.
+        let last = stroke.last().unwrap();
+        let fifth_to_last = stroke.get(stroke.len() - CLICK_MAX_LEN).unwrap();
+        let duration = last.0.duration_since(fifth_to_last.0);
+
+        let pps_x = (last.1.location.x - fifth_to_last.1.location.x)
+            / duration.as_secs_f64();
+        let pps_y = (last.1.location.y - fifth_to_last.1.location.y)
+            / duration.as_secs_f64();
+
+        let d = (pps_x * pps_x + pps_y * pps_y).sqrt();
+        let v = d / duration.as_secs_f64();
+        log::info!("Stroke velocity: {:?}", v);
+        if v > FLICK_MIN_VELOCITY {
+            return Event::Flick {
+                device_id: device_id.clone(),
+                // So, in the event of a flick of high velocity, the last
+                // location isn't accurate, so we use the second to last if it
+                // exists, and it must because if we're here, we have at least 5
+                // points.
+                //
+                // This is a cheap heuristic and probably won't work as well on
+                // all devices since the lag won't be the same anywhere.
+                position: stroke[stroke.len() - 2].1.location,
+                x_pps: pps_x,
+                y_pps: pps_y,
+            };
+        } else {
+            return Event::DragDrop {
+                device_id: device_id.clone(),
+                from: stroke[0].1.location,
+                // unwrap can never panic here because if we have reached this
+                // point we have at least CLICK_MAX_LEN points which is more
+                // than 1. TODO: static assert that CLICK_MAX_LEN is more than
+                // 1.
+                to: stroke.last().unwrap().1.location,
+            };
+        }
+    }
+}
 
 /// The [`App`] event type where T is the user event type when
 /// [`App::with_user_event`] is used.
@@ -123,8 +163,17 @@ where
     T: 'static,
 {
     state: AppState<T>,
-    window_state: WindowState<T>,
+    window_state: Window<T>,
     event_loop: EventLoop<Event<T>>,
+}
+
+/// The state of the app, both [`persistent`]` and [`ephemeral`]`.
+///
+/// [`persistent`]: PersistentAppState
+/// [`ephemeral`]: EphemeralAppState
+struct AppState<T: 'static> {
+    persistent: PersistentAppState,
+    ephemeral: EphemeralAppState<T>,
 }
 
 /// Persistent state of the app. We want to load and save config, menu, etc.
@@ -142,83 +191,13 @@ struct EphemeralAppState<T: 'static> {
     user_event_handlers: Vec<
         Box<
             dyn FnMut(
-                &mut WindowState<T>,
+                &mut Window<T>,
                 &mut PersistentAppState,
                 Instant,
                 &T,
             ) -> Option<Event<T>>,
         >,
     >,
-}
-
-/// Detect a click, flick, or drag and drop from a stroke. This always returns
-/// an [`AppEvent`].
-fn detect_click_flick_drag_drop<T>(
-    device_id: &DeviceId,
-    stroke: &Vec<(Instant, Touch)>,
-) -> Event<T> {
-    log::info!("Stroke with {} elements detected.", stroke.len());
-
-    let is_click = stroke.len() < CLICK_MAX_LEN;
-
-    if is_click {
-        return Event::Click {
-            device_id: device_id.clone(),
-            // The initial position of the stroke
-            // is the position of the click.
-            position: stroke[0].1.location,
-        };
-    } else {
-        // Stroke has length. Does it have velocity at the end?
-        // We only consider the last 5 points of the stroke, since
-        // if it's not a click, we have at least 5 points.
-        let last = stroke.last().unwrap();
-        let fifth_to_last = stroke.get(stroke.len() - CLICK_MAX_LEN).unwrap();
-        let duration = last.0.duration_since(fifth_to_last.0);
-
-        let pps_x = (last.1.location.x - fifth_to_last.1.location.x)
-            / duration.as_secs_f64();
-        let pps_y = (last.1.location.y - fifth_to_last.1.location.y)
-            / duration.as_secs_f64();
-
-        let d = (pps_x * pps_x + pps_y * pps_y).sqrt();
-        let v = d / duration.as_secs_f64();
-        log::info!("Stroke velocity: {:?}", v);
-        if v > FLICK_MIN_VELOCITY {
-            return Event::Flick {
-                device_id: device_id.clone(),
-                // So, in the event of a flick of high velocity, the last
-                // location isn't accurate, so we use the second to last if it
-                // exists, and it must because if we're here, we have at least 5
-                // points.
-                //
-                // This is a cheap heuristic and probably won't work as well on
-                // all devices since the lag won't be the same anywhere.
-                position: stroke[stroke.len() - 2].1.location,
-                x_pps: pps_x,
-                y_pps: pps_y,
-            };
-        } else {
-            return Event::DragDrop {
-                device_id: device_id.clone(),
-                from: stroke[0].1.location,
-                // unwrap can never panic here because if we have reached this
-                // point we have at least CLICK_MAX_LEN points which is more
-                // than 1. TODO: static assert that CLICK_MAX_LEN is more than
-                // 1.
-                to: stroke.last().unwrap().1.location,
-            };
-        }
-    }
-}
-
-/// The state of the app, both [`persistent`]` and [`ephemeral`]`.
-///
-/// [`persistent`]: PersistentAppState
-/// [`ephemeral`]: EphemeralAppState
-struct AppState<T: 'static> {
-    persistent: PersistentAppState,
-    ephemeral: EphemeralAppState<T>,
 }
 
 impl<T> AppState<T> {
@@ -229,7 +208,7 @@ impl<T> AppState<T> {
     /// below.
     pub fn on_app_event(
         &mut self,
-        window: &mut WindowState<T>,
+        window: &mut Window<T>,
         instant: Instant,
         app_event: Event<T>,
     ) -> ControlFlow {
@@ -319,14 +298,14 @@ impl<T> App<T> {
             .with_title("Trajectile")
             .build(&event_loop)?;
         let window_state =
-            WindowState::new(window, event_loop.create_proxy()).await?;
+            Window::new(window, event_loop.create_proxy()).await?;
 
         App::from_loop_and_window_state(event_loop, window_state)
     }
 
     /// Create a new [`App`] from a [`WindowState`].
     pub fn from_window_state(
-        window_state: WindowState<T>,
+        window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
             EventLoopBuilder::<Event<T>>::with_user_event().build();
@@ -345,7 +324,7 @@ impl<T> App<T> {
     /// game. Managing state is easier if the app is hierarchical and
     /// synchronous, using worker threads for parallelism.
     pub async fn from_window(
-        window: Window,
+        window: winit::window::Window,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
             EventLoopBuilder::<Event<T>>::with_user_event().build();
@@ -370,7 +349,7 @@ impl<T> App<T> {
         }
 
         let window_state =
-            WindowState::new(window, event_loop.create_proxy()).await?;
+            Window::new(window, event_loop.create_proxy()).await?;
 
         Self::from_loop_and_window_state(event_loop, window_state)
     }
@@ -378,7 +357,7 @@ impl<T> App<T> {
     /// Create a new [`App`] from an [`EventLoop`] and a [`WindowState`].
     pub fn from_loop_and_window_state(
         event_loop: EventLoop<Event<T>>,
-        window_state: WindowState<T>,
+        window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             state: AppState {
