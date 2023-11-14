@@ -40,8 +40,8 @@ struct VertexInput {
 
 struct InstanceInput {
     @location(5) color: vec4<f32>,
-    @location(6) x_y_offsets: vec2<f32>,
-    @location(7) reserved: vec2<f32>,
+    @location(6) offset_x_y: vec2<f32>,
+    @location(7) offset_u_v: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -60,17 +60,11 @@ fn vs_main(
     // Base color is the instance color.
     out.color = instance.color;
 
-    // Highlight the selected tile.
-    let highlight = f32(model.instance_index == window.selection) / 4.0;
-    out.color.x = highlight;
-    out.color.y = highlight;
-    out.color.z = highlight;
+    // UV coords are the model UV coords.
+    out.uv_coords += model.uv_coords + instance.offset_u_v;
 
     // Offset the UV coords to match the tile by 1/16th of the texture. The
     // texture has room for 256 tiles of 256x256 pixels each.
-    out.uv_coords = model.uv_coords;
-    out.uv_coords.x += 1.0 / 16.0 * f32(model.instance_index % u32(16));
-    out.uv_coords.y += 1.0 / 16.0 * f32(model.instance_index / u32(16));
 
     // The plane is 1x1. The top left coordinate of the tile is at origin (0,0).
     // `model.position.x * window.edge_length` scales so the tile is
@@ -79,8 +73,8 @@ fn vs_main(
     // The tile's aspect ratio is corrected for here for the tile itself and
     // in the layout for the grid, the coordinates of which are in fragment
     // shader space where (0.0, 0.0) is top left and (1.0, 1.0) is bottom right.
-    out.p.x = model.position.x * window.edge_length - 1.0 + instance.x_y_offsets.x;
-    out.p.y = model.position.y * window.edge_length * window.aspect_ratio + 1.0 + instance.x_y_offsets.y;
+    out.p.x = model.position.x * window.edge_length - 1.0 + instance.offset_x_y.x;
+    out.p.y = model.position.y * window.edge_length * window.aspect_ratio + 1.0 + instance.offset_x_y.y;
 
     // This affects draw order, but tiles don't actually overlap so it doesn't
     // matter. If it's set, it gets used.
@@ -101,9 +95,7 @@ var s_diffuse: sampler;
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var sample = textureSample(t_diffuse, s_diffuse, in.uv_coords);
 
-    sample.x += in.color.x;
-    sample.y += in.color.y;
-    sample.z += in.color.z;
+    sample += in.color;
 
     if window.touchpad_pressure > 0.0 {
         // Cursor shadow.

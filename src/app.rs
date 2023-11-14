@@ -708,15 +708,7 @@ impl<T> WindowState<T> {
                 label: Some("window_bind_group"),
             });
 
-        // Create our instance buffer for the tile instances.
-        let window_bounds = crate::geometry::b_box::BBox::from_min_max(
-            [-1.0, -1.0].try_into().unwrap(),
-            [1.0, 1.0].try_into().unwrap(),
-        )
-        .unwrap();
-
         let instances = [DefaultInstance::zeroed(); 256];
-
         let instance_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Instance Buffer"),
@@ -780,7 +772,7 @@ impl<T> WindowState<T> {
     /// if any of the panic conditions for [`BBox::try_layout_grid_positions`]
     /// are met or the input would result in an invalid [`BBox`] (e.g. min >
     /// max, NaN, Infinity, zero area, etc).
-    fn update_plane_offsets(&mut self) {
+    fn update_instances(&mut self) {
         const WINDOW_BOUNDS: BBox<state::Good, f32, 2> = BBox {
             min: Point {
                 data: [-1.0, -1.0],
@@ -792,7 +784,7 @@ impl<T> WindowState<T> {
             },
         };
 
-        let offset: [vec2<f32>; 256] = WINDOW_BOUNDS
+        let offset_x_y: [vec2<f32>; 256] = WINDOW_BOUNDS
             .try_layout_grid_positions(
                 self.window_uniform.edge_length,
                 self.window_uniform.scroll_offset,
@@ -802,10 +794,24 @@ impl<T> WindowState<T> {
             // try_layout_grid_positions are met.
             .unwrap();
 
-        for (instance, offset) in
-            self.instances.iter_mut().zip(offset.into_iter())
+        for (i, (instance, offset_x_y)) in (0..=u8::MAX)
+            .zip(self.instances.iter_mut().zip(offset_x_y.into_iter()))
         {
-            instance.offset = offset;
+            instance.offset_x_y = offset_x_y;
+            instance.offset_u_v.data[0] = 1.0 / 16.0 * f32::from(i % 16u8);
+            instance.offset_u_v.data[1] = 1.0 / 16.0 * f32::from(i / 16u8);
+
+            if i != self.window_uniform.selection as u8 {
+                instance.color.data[0] *= 0.95;
+                instance.color.data[1] *= 0.95;
+                instance.color.data[2] *= 0.95;
+            } else {
+                // Selected instance. Highlight it and set alpha to 1.0.
+                instance.color.data[0] = 0.25;
+                instance.color.data[1] = 0.25;
+                instance.color.data[2] = 0.25;
+                instance.color.data[3] = 1.0;
+            }
         }
     }
 
@@ -814,7 +820,7 @@ impl<T> WindowState<T> {
     // TODO(mdegans): Make y center of the screen gravitate towards this plane
     // when scrolling. Otherwise the selected plane can be off screen.
     pub fn selected_plane_offset(&self) -> Point<state::Good, f32, 2> {
-        self.instances[self.window_uniform.selection as usize].offset
+        self.instances[self.window_uniform.selection as usize].offset_x_y
     }
 
     /// Get the bounds of the selected plane. A [`BBox`] has a handy `contains`n
@@ -1383,7 +1389,7 @@ impl<T> WindowState<T> {
         stage: i64,
     ) {
         log::info!("Touchpad (pressure, stage): ({pressure:?}, {stage:?})");
-        self.window_uniform.touchpad_pressure = pressure;
+        self.window_uniform.touchpad_pressure = pressure * stage as f32;
     }
 
     fn on_axis_motion(
@@ -1583,8 +1589,8 @@ impl<T> WindowState<T> {
             self.window_uniform.y_blur = (distance / 2.0).abs();
         }
 
-        // This updates the offsets for the each plane's top left corner.
-        self.update_plane_offsets();
+        // This should be called once and only once per frame.
+        self.update_instances();
 
         // This gets the texture that we'll render to from the surface.
         let output = self.surface.get_current_texture()?;

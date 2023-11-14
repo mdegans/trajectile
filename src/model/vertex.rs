@@ -130,9 +130,9 @@ pub struct DefaultInstance {
     /// RGBA Color of the tile.
     pub color: vec4<f32>,
     /// Offset from the center of the tile.
-    pub offset: vec2<f32>,
-    /// Padding.
-    pub reserved: vec2<f32>,
+    pub offset_x_y: vec2<f32>,
+    /// UV offset for the tile.
+    pub offset_u_v: vec2<f32>,
 }
 
 static_assertions::const_assert_eq!(std::mem::size_of::<DefaultInstance>(), 32);
