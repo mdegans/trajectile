@@ -304,7 +304,7 @@ pub(crate) enum Slot {
 ///   dropped without all [`SubTexture`]s being freed, the program will panic.
 ///
 /// * Resources cannot leak except in cases where a SubTexture panics in another
-///   thread, however this will lead to the [`Atlas`] panicking when dropped.
+///   thread, however this will lead to the [`Atlas`] panicing when dropped.
 ///   The missing resource will be identified by the [`SubTexture`]'s label and
 ///   id in the panic message.
 ///
