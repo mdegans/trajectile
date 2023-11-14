@@ -1,19 +1,17 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::point::vec4;
+
 use super::{Menu, PathBuf};
 
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Default, Debug, PartialEq, PartialOrd)]
 pub enum Tile {
     /// Empty menu item. Takes up one tile.
     #[default]
     Spacer,
-    /// Menu tile.
-    Menu {
-        /// The menu to open.
-        menu: Menu,
-    },
     /// Rom tile.
     Rom {
         /// The title of the menu item.
@@ -33,5 +31,17 @@ pub enum Tile {
         exe: PathBuf,
         /// The arguments to pass to the command.
         args: Vec<PathBuf>,
+    },
+    /// Color tile. Takes up one tile.
+    #[cfg_attr(feature = "serde", serde(untagged))]
+    Color {
+        /// The color of the spacer.
+        color: vec4<f32>,
+    },
+    #[cfg_attr(feature = "serde", serde(untagged))]
+    /// Menu tile.
+    Menu {
+        /// The menu to open.
+        menu: Menu,
     },
 }

@@ -1,5 +1,3 @@
-use std::vec;
-
 use bytemuck::{Pod, Zeroable};
 use wgpu::VertexFormat;
 

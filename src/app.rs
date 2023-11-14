@@ -116,10 +116,18 @@ struct AppState<T: 'static> {
 }
 
 /// Persistent state of the app. We want to load and save config, menu, etc.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct PersistentAppState {
-    /// The Menu state.
-    menu: Option<Menu>,
+    /// Main Menu.
+    menu: Menu,
+}
+
+impl Default for PersistentAppState {
+    fn default() -> Self {
+        Self {
+            menu: Menu::new_main(),
+        }
+    }
 }
 
 /// Ephermal state of the app.

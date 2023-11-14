@@ -406,9 +406,15 @@ mod tests {
 
         // A Good, immutable point can be created from the initial point.
         let mut good = Point::try_from(initial).unwrap();
+        debug_assert!(good[0] == 1.0);
+        debug_assert!(good[1] == 2.0);
+        debug_assert!(good[2] == 3.0);
 
         // As well as directly from an array for convenience.
         good = [1.0, 2.0, 3.0].try_into().unwrap();
+        debug_assert!(good[0] == 1.0);
+        debug_assert!(good[1] == 2.0);
+        debug_assert!(good[2] == 3.0);
 
         // Only Good points can be assigned to Good points, because they're
         // actually different types.
