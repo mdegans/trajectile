@@ -19,13 +19,19 @@ use winit::{
 
 use crate::{
     cursor::Cursor,
-    geometry::{b_box::BBox, point::Point},
+    geometry::{
+        b_box::BBox,
+        point::{vec2, Point},
+    },
     menu::Menu,
     model::{
         material::{Material, TileMaterial},
         mesh::{self, primitives::TILE_1X1_BLACK, HasIndexFormat},
         texture::atlas::{self},
-        vertex::{DefaultVertex, HasVertexBufferLayout, HasVertexFormat},
+        vertex::{
+            DefaultInstance, DefaultVertex, HasVertexAttributes,
+            HasVertexBufferLayout, HasVertexFormat,
+        },
         GpuModel, HasMaterials,
     },
     object::state,
@@ -570,7 +576,7 @@ pub struct WindowState<T: 'static> {
     // to both positions and we can do a screen space directional blur since
     // this is a 2d app and we know the direction of the motion and velocity at
     // any given time. There may be a builtin function we can use.
-    plane_offsets: [crate::geometry::point::Point<state::Good, f32, 2>; 256],
+    instances: [crate::model::vertex::DefaultInstance; 256],
     /// The snap points for the current edge length (tile size). This is used to
     /// snap the edge length to the closest snap point. They are the intervals
     /// between
@@ -709,18 +715,12 @@ impl<T> WindowState<T> {
         )
         .unwrap();
 
-        let plane_instances = window_bounds
-            .try_layout_grid_positions(
-                window_uniform.edge_length,
-                window_uniform.scroll_offset,
-                window_uniform.aspect_ratio,
-            )
-            .unwrap();
+        let instances = [DefaultInstance::zeroed(); 256];
 
         let instance_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Instance Buffer"),
-                contents: bytemuck::cast_slice(&plane_instances),
+                contents: bytemuck::cast_slice(&instances),
                 usage: wgpu::BufferUsages::VERTEX
                     | wgpu::BufferUsages::COPY_DST,
             });
@@ -754,7 +754,7 @@ impl<T> WindowState<T> {
             snap_to_selected: true,
             window_uniform_buffer,
             gpu_plane: plane.to_gpu(&device, &queue).unwrap(),
-            plane_offsets: plane_instances,
+            instances,
             instance_buffer,
             queue,
             device,
@@ -792,7 +792,7 @@ impl<T> WindowState<T> {
             },
         };
 
-        self.plane_offsets = WINDOW_BOUNDS
+        let offset: [vec2<f32>; 256] = WINDOW_BOUNDS
             .try_layout_grid_positions(
                 self.window_uniform.edge_length,
                 self.window_uniform.scroll_offset,
@@ -801,21 +801,30 @@ impl<T> WindowState<T> {
             // We want to panic if the failure conditions for
             // try_layout_grid_positions are met.
             .unwrap();
+
+        for (instance, offset) in
+            self.instances.iter_mut().zip(offset.into_iter())
+        {
+            instance.offset = offset;
+        }
     }
 
     /// Get the positional offset of the selected plane. This may be off by a
     /// frame if [`update_plane_offsets`] has not yet been called.
     // TODO(mdegans): Make y center of the screen gravitate towards this plane
     // when scrolling. Otherwise the selected plane can be off screen.
-    pub fn get_selected_plane_offset(&self) -> Point<state::Good, f32, 2> {
-        self.plane_offsets[self.window_uniform.selection as usize]
+    pub fn selected_plane_offset(&self) -> Point<state::Good, f32, 2> {
+        self.instances[self.window_uniform.selection as usize].offset
     }
 
     /// Get the bounds of the selected plane. A [`BBox`] has a handy `contains`n
     /// method that can be used to query whether, say, a cursor position is
     /// within the bounds of the selected plane.
-    pub fn get_selected_plane_bbox(&self) -> BBox<state::Good, f32, 2> {
-        let min = self.get_selected_plane_offset();
+    ///
+    /// # Panics
+    /// If the selected plane is out of bounds.
+    pub fn selected_plane_bbox(&self) -> BBox<state::Good, f32, 2> {
+        let min = self.selected_plane_offset();
         let max = [
             min[0] + self.window_uniform.edge_length,
             min[1] + self.window_uniform.edge_length,
@@ -1107,7 +1116,7 @@ impl<T> WindowState<T> {
         // This is the previous frame's offset, which is actually what we want
         // since the mouse position is off by a frame as well. They are both
         // N-1, so it works out.
-        let bbox = self.get_selected_plane_bbox();
+        let bbox = self.selected_plane_bbox();
 
         // Turn snapping on.
         self.snap_to_selected = true;
@@ -1470,20 +1479,7 @@ impl<T> WindowState<T> {
                     // Tile mesh
                     DefaultVertex::vertex_buffer_layout(),
                     // Tile instance data
-                    wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<
-                            Point<state::Good, f32, 2>,
-                        >() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &[wgpu::VertexAttribute {
-                            format: Point::<state::Good, f32, 2>::VERTEX_FORMAT,
-                            offset: 0,
-                            // FIXME: Put this somewhere else. Eventually we
-                            // should generate the shader from the Model which
-                            // contains both the mesh and the materials.
-                            shader_location: 5,
-                        }],
-                    },
+                    DefaultInstance::vertex_buffer_layout(),
                 ],
             },
             fragment: Some(wgpu::FragmentState {
@@ -1668,7 +1664,7 @@ impl<T> WindowState<T> {
             self.queue.write_buffer(
                 &self.instance_buffer,
                 0,
-                bytemuck::cast_slice(&self.plane_offsets),
+                bytemuck::cast_slice(&self.instances),
             );
 
             // This adds a lot of command buffers to the encoder. Like most of
@@ -1710,7 +1706,7 @@ impl<T> WindowState<T> {
                 render_pass.draw_indexed(
                     0..gpu_mesh.n_indices.into(),
                     0,
-                    0..self.plane_offsets.len().try_into().unwrap(),
+                    0..self.instances.len().try_into().unwrap(),
                 );
             }
         }

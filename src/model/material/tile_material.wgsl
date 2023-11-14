@@ -33,19 +33,20 @@ var<uniform> window: WindowUniform;
 
 
 struct VertexInput {
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec3<f32>,
+    @location(0) position: vec2<f32>,
     @location(2) uv_coords: vec2<f32>,
     @builtin(instance_index) instance_index: u32,
 };
 
 struct InstanceInput {
-    @location(5) x_y_offsets: vec2<f32>,
+    @location(5) color: vec4<f32>,
+    @location(6) x_y_offsets: vec2<f32>,
+    @location(7) reserved: vec2<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) p: vec4<f32>,
-    @location(0) color: vec3<f32>,
+    @location(0) color: vec4<f32>,
     @location(1) uv_coords: vec2<f32>,
 };
 
@@ -55,6 +56,9 @@ fn vs_main(
     instance: InstanceInput,
 ) -> VertexOutput {
     var out: VertexOutput;
+
+    // Base color is the instance color.
+    out.color = instance.color;
 
     // Highlight the selected tile.
     let highlight = f32(model.instance_index == window.selection) / 4.0;
@@ -78,10 +82,9 @@ fn vs_main(
     out.p.x = model.position.x * window.edge_length - 1.0 + instance.x_y_offsets.x;
     out.p.y = model.position.y * window.edge_length * window.aspect_ratio + 1.0 + instance.x_y_offsets.y;
 
-
     // This affects draw order, but tiles don't actually overlap so it doesn't
     // matter. If it's set, it gets used.
-    out.p.z = model.position.z;
+    out.p.z = f32(f32(model.instance_index) / 256.0);
     out.p.w = 1.0;
 
     return out;

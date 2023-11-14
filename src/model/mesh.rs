@@ -153,10 +153,7 @@ where
 }
 
 pub mod primitives {
-    use crate::{
-        geometry::point::{vec2, vec3},
-        object::state,
-    };
+    use crate::{geometry::point::vec2, object::state};
 
     use super::{DefaultVertex, IndexU16, Mesh};
 
@@ -169,13 +166,9 @@ pub mod primitives {
                 // We'll scale around that so the top left corner can be aligned
                 // with the top left corner of the tile.
                 DefaultVertex {
-                    position: vec3 {
-                        data: [0.05, -0.05, 0.0],
+                    position: vec2 {
+                        data: [0.05, -0.05],
                         // TODO: fallible(?) const constructor.
-                        state: std::marker::PhantomData::<state::Good>,
-                    },
-                    color: vec3 {
-                        data: [0.0, 0.0, 0.0],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
@@ -186,12 +179,8 @@ pub mod primitives {
                 // Second, counter clockwise. Is the bottom left corner. It
                 // should be -1.0 on the y from the first vertex.
                 DefaultVertex {
-                    position: vec3 {
-                        data: [0.05, -0.95, 0.0],
-                        state: std::marker::PhantomData::<state::Good>,
-                    },
-                    color: vec3 {
-                        data: [0.0, 0.0, 0.0],
+                    position: vec2 {
+                        data: [0.05, -0.95],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
@@ -202,12 +191,8 @@ pub mod primitives {
                 // Third is the bottom right corner. It should be all the way
                 // to the right (1.0) and all the way down (-1.0).
                 DefaultVertex {
-                    position: vec3 {
-                        data: [0.95, -0.95, 0.0],
-                        state: std::marker::PhantomData::<state::Good>,
-                    },
-                    color: vec3 {
-                        data: [0.0, 0.0, 0.0],
+                    position: vec2 {
+                        data: [0.95, -0.95],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
@@ -218,12 +203,8 @@ pub mod primitives {
                 // Fourth is the top right corner. It should be all the way to
                 // the right (1.0) and all the back to the first's x (0.0).
                 DefaultVertex {
-                    position: vec3 {
-                        data: [0.95, -0.05, 0.0],
-                        state: std::marker::PhantomData::<state::Good>,
-                    },
-                    color: vec3 {
-                        data: [0.0, 0.0, 0.0],
+                    position: vec2 {
+                        data: [0.95, -0.05],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
@@ -238,10 +219,30 @@ pub mod primitives {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::Mesh;
+    use crate::geometry::point::vec2;
+    use crate::model::vertex::DefaultVertex;
+    use crate::object::state;
 
     #[test]
     fn test_mesh() {
-        // there isn't a lot that can go wrong with mesh. It's so generic.
+        let mesh = Mesh::new(
+            Some("Test Mesh"),
+            &[DefaultVertex {
+                position: vec2 {
+                    data: [0.0, 0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+                uv_coords: vec2 {
+                    data: [0.0, 0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+            }],
+            &[0],
+        );
+
+        assert_eq!(mesh.label, Some("Test Mesh"));
+        assert_eq!(mesh.vertices.len(), 1);
+        assert_eq!(mesh.indices.len(), 1);
     }
 }
