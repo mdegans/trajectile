@@ -159,18 +159,23 @@ impl MenuScreen<state::Inexistent> {
 }
 
 impl MenuScreen<state::Render> {
-    pub fn navigate(&mut self, code: VirtualKeyCode, n_cols: u32) {
+    /// Navigate the menu. Returns true if a selection has changed.
+    pub fn navigate(&mut self, code: VirtualKeyCode, n_cols: u32) -> bool {
+        if matches!(code, VirtualKeyCode::Escape) {
+            self.toggle();
+            return false;
+        }
+
+        if !self.visible {
+            return false;
+        }
+
+        let old = self.uniform.selected;
         match code {
             VirtualKeyCode::Up => {
                 self.uniform.selected =
                     self.uniform.selected.wrapping_sub(n_cols);
             }
-            // TODO: ring buffer of buffers
-            //
-            // So, we're limiting to 256 now, but we'll add multiple buffers
-            // of 4096 and then always be loading the adjacent buffer later
-            // on. This will allow us to have a theoretically infinite
-            // number of tiles. We will have a ring buffer of buffers.
             VirtualKeyCode::Down => {
                 self.uniform.selected = (self.uniform.selected + n_cols) % 256;
             }
@@ -181,14 +186,12 @@ impl MenuScreen<state::Render> {
             VirtualKeyCode::Right => {
                 self.uniform.selected = (self.uniform.selected + 1) % 256;
             }
-            VirtualKeyCode::Escape => {
-                self.toggle();
-                return;
-            }
             _ => {}
-        }
+        };
 
         self.uniform.selected %= 256;
+
+        old != self.uniform.selected
     }
 
     /// Update the uniform buffer if self.visible is true and the menu is

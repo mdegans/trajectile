@@ -533,13 +533,13 @@ impl<T> Window<T> {
                 virtual_keycode: Some(code),
                 ..
             } => {
-                self.menu.navigate(code, self.n_cols);
+                if self.menu.navigate(code, self.n_cols) {
+                    // handle selection change
+                    self.on_selection_change();
+                }
             }
             _ => {}
         };
-
-        // handle selection change
-        self.on_selection_change();
     }
 
     /// Called when the selection changes.
