@@ -33,30 +33,17 @@ use crate::{
 pub(crate) struct Uniform {
     /// Cursor logical position.
     pub(crate) cursor_position: [f32; 2],
-    /// Unused
-    pub(crate) unused: u32,
-    /// Blur in the y direction. This is used for motion blur.
     pub(crate) y_blur: f32,
     /// The touchpad pressure.
     pub(crate) touchpad_pressure: f32,
-    /// unused
-    pub(crate) pad0: f32,
-    /// unused
-    pub(crate) pad1: f32,
-    /// unused
-    pub(crate) pad2: f32,
 }
 
 impl Default for Uniform {
     fn default() -> Self {
         Self {
             cursor_position: [0.0, 0.0],
-            unused: 0,
             y_blur: 0.0,
             touchpad_pressure: 0.0,
-            pad0: 0.25,
-            pad1: 0.0,
-            pad2: 0.0,
         }
     }
 }
@@ -608,7 +595,7 @@ impl<T> Window<T> {
         log::debug!("Mouse wheel: {delta:?}");
 
         // We should turn snapping off if the user scrolls.
-        self.menu.snap_to_selected = false;
+        self.menu.center_on_selected = false;
 
         match delta {
             MouseScrollDelta::LineDelta(_, down) => {
@@ -705,7 +692,7 @@ impl<T> Window<T> {
                 // scaling around origin and the number of columns changes
                 // and the y jumps and as a result the "camera" can end up in
                 // the blackness of the void.
-                self.menu.snap_to_selected = true;
+                self.menu.center_on_selected = true;
             }
             TouchPhase::Moved => {
                 let old = self.menu.uniform.edge_length;

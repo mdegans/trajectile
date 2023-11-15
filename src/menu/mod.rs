@@ -138,7 +138,7 @@ pub struct MenuScreen<S> {
     pub(crate) instances: [crate::model::vertex::Instance; 256],
     pub(crate) instance_buffer: wgpu::Buffer,
     pub(crate) selected: u32,
-    pub(crate) snap_to_selected: bool,
+    pub(crate) center_on_selected: bool,
     /// The snap points for the current edge length (tile size). This is used to
     /// snap the edge length to the closest snap point. They are the intervals
     /// between [`SCALE_SNAP_POINTS`].
@@ -180,7 +180,7 @@ impl MenuScreen<state::Inexistent> {
             uniform_buffer,
             instances,
             selected: 0,
-            snap_to_selected: true,
+            center_on_selected: true,
             snap_point_intervals,
             instance_buffer,
             visible: true,
@@ -190,7 +190,7 @@ impl MenuScreen<state::Inexistent> {
 }
 
 impl MenuScreen<state::Render> {
-    /// Navigate the menu. Returns true if a selection has changed.
+    /// Handle keyboard input.
     pub fn navigate(&mut self, code: VirtualKeyCode) {
         if matches!(code, VirtualKeyCode::Escape) {
             self.toggle();
@@ -204,13 +204,24 @@ impl MenuScreen<state::Render> {
         let old = self.selected;
         match code {
             VirtualKeyCode::Up => {
-                self.selected = self.selected.wrapping_sub(self.n_cols);
+                if self.n_cols > self.selected {
+                    // Wrap around
+                    self.selected = self.menu.children.len() as u32
+                        - (self.n_cols - self.selected);
+                } else {
+                    self.selected -= self.n_cols;
+                }
             }
             VirtualKeyCode::Down => {
                 self.selected = self.selected + self.n_cols;
             }
             VirtualKeyCode::Left => {
-                self.selected = self.selected.wrapping_sub(1);
+                if self.selected != 0 {
+                    self.selected -= 1;
+                } else {
+                    // Wrap around
+                    self.selected = self.menu.children.len() as u32 - 1;
+                }
             }
             VirtualKeyCode::Right => {
                 self.selected = self.selected + 1;
@@ -218,7 +229,7 @@ impl MenuScreen<state::Render> {
             _ => {}
         };
 
-        self.selected %= 256;
+        self.selected %= self.menu.children.len() as u32;
 
         if old != self.selected {
             self.on_selection_change();
@@ -227,13 +238,9 @@ impl MenuScreen<state::Render> {
 
     /// Called when the selection changes.
     fn on_selection_change(&mut self) {
-        // This is the previous frame's offset, which is actually what we want
-        // since the mouse position is off by a frame as well. They are both
-        // N-1, so it works out.
         let bbox = self.selected_plane_bbox();
 
-        // Turn snapping on.
-        self.snap_to_selected = true;
+        self.center_on_selected = true;
 
         log::info!(
                 "Selection changed: (selectio, bbox, y_offset) ({:#?}, {:#?}, {:#?})",
@@ -243,8 +250,7 @@ impl MenuScreen<state::Render> {
             );
     }
 
-    /// Update the uniform buffer if self.visible is true and the menu is
-    /// not entirely transparent.
+    /// Update the menu. This should be called once per frame.
     pub fn update(&mut self, queue: &wgpu::Queue) {
         if self.visible {
             if self.uniform.visibility < 1.0 {
@@ -276,7 +282,7 @@ impl MenuScreen<state::Render> {
         self.uniform.visibility = self.uniform.visibility.clamp(0.0, 1.0);
     }
 
-    /// Updates the [`Self::uniform`] of the grid.
+    /// Update the uniform buffer.
     pub fn update_uniform(&mut self, queue: &wgpu::Queue) {
         queue.write_buffer(
             &self.uniform_buffer,
@@ -285,16 +291,7 @@ impl MenuScreen<state::Render> {
         );
     }
 
-    /// Updates the [`Self::plane_offsets`] of the grid.
-    ///
-    /// This is called once and only once per-frame in render. It updates the
-    /// plane offsets, which is the only part of the window state that isn't
-    /// always up-to-date.
-    ///
-    /// # Panics
-    /// if any of the panic conditions for [`BBox::try_layout_grid_positions`]
-    /// are met or the input would result in an invalid [`BBox`] (e.g. min >
-    /// max, NaN, Infinity, zero area, etc).
+    /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
         const WINDOW_BOUNDS: BBox<state::Good, f32, 2> = BBox {
             min: vec2 {
@@ -366,7 +363,7 @@ impl MenuScreen<state::Render> {
 
         // This snaps the "camera" to the target tile. This works at all zoom
         // levels.
-        if self.snap_to_selected {
+        if self.center_on_selected {
             // Ok, so the target position for the "camera" is the edge length
             // * row of the selected tile.
             let row = (self.selected / self.n_cols)

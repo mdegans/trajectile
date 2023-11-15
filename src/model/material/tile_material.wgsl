@@ -4,7 +4,6 @@
 struct WindowUniform {
     // Cursor logical position.
     cursor_position: vec2<f32>,
-    unused: u32,
     /// Y blur (vertical motion blur). TODO: Implement. Two possible ways: a
     /// second render pass with a shader that blurs the texture, or we can pass
     /// the instance index to the fragment shader and, where samples are outside
@@ -15,15 +14,6 @@ struct WindowUniform {
     y_blur: f32,
     /// The touchpad pressure.
     touchpad_pressure: f32,
-    /// The tile magnification scale. This is always between 0.25 and 1.0.
-    /// It is also the length an edge should be in normalized coordinates.
-    pad0: f32,
-    /// The aspect ratio of the window. This is x / y. The vertex shader should
-    /// scale the vertex positions by this amount accordingly.
-    pad1: f32,
-    /// Scroll offset in pixels.
-    // TODO: Remove scroll offset. It's in try_layout_grid_positions now.
-    pad21: f32,
 }
 
 @group(1) @binding(0)

@@ -1,3 +1,5 @@
+use std::marker::PhantomData;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -44,4 +46,16 @@ pub enum Tile {
         /// The menu to open.
         menu: Menu,
     },
+}
+
+impl Tile {
+    pub fn color(&self) -> vec4<f32> {
+        match self {
+            Tile::Color { color } => *color,
+            _ => vec4 {
+                data: [0.0, 0.0, 0.0, 1.0],
+                state: PhantomData,
+            },
+        }
+    }
 }
