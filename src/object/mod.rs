@@ -29,14 +29,13 @@ pub struct Metadata {
 #[derive(Clone, Debug)]
 pub struct Object<S, T>
 where
-    S: state::State,
     Self: HasState<State = S>,
 {
     /// Object label. This is used for debugging.
     pub label: std::borrow::Cow<'static, str>,
-    /// Metadata for the object. This can offset the vertices of a [`Mesh`] or
-    /// otherwise transform the object on an object level. This probably belongs
-    /// in a uniform buffer indexed by the object index.
+    /// [`object::Metadata`] such as location, rotation, and scale.
+    ///
+    /// [`object::Metadata`]: Metadata
     pub meta: Metadata,
     /// The object that should have a transform. Object transforms are stored in
     /// the [`Scene`] and used to render [`Renderable`] [`Object`]s.

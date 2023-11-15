@@ -4,9 +4,7 @@
 struct WindowUniform {
     // Cursor logical position.
     cursor_position: vec2<f32>,
-    /// This u8x4 contains the
-    /// x: index of the selected tile
-    selection: u32,
+    unused: u32,
     /// Y blur (vertical motion blur). TODO: Implement. Two possible ways: a
     /// second render pass with a shader that blurs the texture, or we can pass
     /// the instance index to the fragment shader and, where samples are outside
@@ -19,17 +17,28 @@ struct WindowUniform {
     touchpad_pressure: f32,
     /// The tile magnification scale. This is always between 0.25 and 1.0.
     /// It is also the length an edge should be in normalized coordinates.
-    edge_length: f32,
+    pad0: f32,
     /// The aspect ratio of the window. This is x / y. The vertex shader should
     /// scale the vertex positions by this amount accordingly.
-    aspect_ratio: f32,
+    pad1: f32,
     /// Scroll offset in pixels.
     // TODO: Remove scroll offset. It's in try_layout_grid_positions now.
-    scroll_offset: f32,
+    pad21: f32,
 }
 
-@group(1) @binding(0) // 1.
+@group(1) @binding(0)
 var<uniform> window: WindowUniform;
+
+struct MenuUniform {
+    selected: u32,
+    visibility: f32,
+    edge_length: f32,
+    aspect_ratio: f32,
+}
+
+
+@group(1) @binding(1)
+var<uniform> menu: MenuUniform;
 
 
 struct VertexInput {
@@ -59,6 +68,7 @@ fn vs_main(
 
     // Base color is the instance color.
     out.color = instance.color;
+    out.color.w *= menu.visibility;
 
     // UV coords are the model UV coords.
     out.uv_coords += model.uv_coords + instance.offset_u_v;
@@ -73,8 +83,8 @@ fn vs_main(
     // The tile's aspect ratio is corrected for here for the tile itself and
     // in the layout for the grid, the coordinates of which are in fragment
     // shader space where (0.0, 0.0) is top left and (1.0, 1.0) is bottom right.
-    out.p.x = model.position.x * window.edge_length - 1.0 + instance.offset_x_y.x;
-    out.p.y = model.position.y * window.edge_length * window.aspect_ratio + 1.0 + instance.offset_x_y.y;
+    out.p.x = model.position.x * menu.edge_length - 1.0 + instance.offset_x_y.x;
+    out.p.y = model.position.y * menu.edge_length * menu.aspect_ratio + 1.0 + instance.offset_x_y.y;
 
     // This affects draw order, but tiles don't actually overlap so it doesn't
     // matter. If it's set, it gets used.
@@ -99,7 +109,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     if window.touchpad_pressure > 0.0 {
         // Cursor shadow.
-        let d = distance(in.p.xy, window.cursor_position) / 100.0 / window.edge_length;
+        let d = distance(in.p.xy, window.cursor_position) / 100.0 / menu.edge_length;
 
         // Bing suggested this to make my gradient smoother. It works! Thanks Bing!
         let s = smoothstep(0.0, window.touchpad_pressure, d);
