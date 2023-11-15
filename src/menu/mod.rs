@@ -205,15 +205,22 @@ impl MenuScreen<state::Render> {
         match code {
             VirtualKeyCode::Up => {
                 if self.n_cols > self.selected {
-                    // Wrap around
-                    self.selected = self.menu.children.len() as u32
-                        - (self.n_cols - self.selected);
+                    // Wrap around to last
+                    self.selected =
+                        (self.menu.children.len().saturating_sub(1)) as u32;
                 } else {
                     self.selected -= self.n_cols;
                 }
             }
             VirtualKeyCode::Down => {
-                self.selected = self.selected + self.n_cols;
+                if self.selected + self.n_cols
+                    >= self.menu.children.len() as u32
+                {
+                    // Wrap around to first
+                    self.selected = 0;
+                } else {
+                    self.selected += self.n_cols;
+                }
             }
             VirtualKeyCode::Left => {
                 if self.selected != 0 {
