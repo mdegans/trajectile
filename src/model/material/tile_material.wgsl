@@ -68,6 +68,9 @@ fn vs_main(
 
     // Base color is the instance color.
     out.color = instance.color;
+    out.color.x *= menu.visibility;
+    out.color.y *= menu.visibility;
+    out.color.z *= menu.visibility;
     out.color.w *= menu.visibility;
 
     // UV coords are the model UV coords.
