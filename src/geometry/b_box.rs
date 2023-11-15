@@ -1,17 +1,30 @@
+use std::ops::Sub;
+
+use bytemuck::{Pod, Zeroable};
+use glyphon::cosmic_text::rustybuzz::script::NYIAKENG_PUACHUE_HMONG;
+use num::{Float, NumCast};
+
 use crate::{
     geometry::point::Point,
     object::state::{self},
 };
-use bytemuck::{Pod, Zeroable};
 
 use super::point::vec2;
 
 /// A [`BBox`] consists of a minimum and maximum [`Point`]. It is [`Pod`] and
 /// [`Zeroable`] in the [`Good`] [`State`] only.
 ///
+/// Class invariants in the [`Good`] [`State`]:
+/// - `min < max` (zero-sized [`BBox`]es are not allowed)
+/// - `min` and `max` are in a [`Good`] [`State`] (no NaNs or Infinities)
+///
 /// [`Good`]: crate::object::state::Good
 /// [`State`]: crate::object::state::State
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Hash)]
+// FIXME(mdegans): A BBox is zeroable in the Good state, but a class invariant
+// is that we can't have zero-sized BBoxes. Either we have to remove the
+// invariant or rethink how we provide a slice of BBoxes to the GPU. Ideally
+// we would want Zeroable for the initial state, but that's not possible.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct BBox<S, T, const ND: usize>
 where
@@ -21,6 +34,15 @@ where
 {
     pub(crate) min: Point<S, T, ND>,
     pub(crate) max: Point<S, T, ND>,
+}
+
+impl<S, T, const ND: usize> state::HasState for BBox<S, T, ND>
+where
+    S: state::State,
+    T: Pod + Zeroable,
+    [T; ND]: Pod + Zeroable,
+{
+    type State = S;
 }
 
 type BBf32x2<S> = BBox<S, f32, 2>;
@@ -61,7 +83,8 @@ where
     where
         T: std::cmp::PartialOrd,
     {
-        if min.iter().zip(max.iter()).all(|(min, max)| min <= max) {
+        // `<` because we do not want to allow zero-sized BBoxes.
+        if min.iter().zip(max.iter()).all(|(min, max)| min < max) {
             // All elements of min are <= max and the points are in a `Good`
             // state, so we can move them into the BBox.
             Ok(BBox { min, max })
@@ -74,12 +97,42 @@ where
     }
 }
 
-impl<T, const ND: usize> BBox<state::Good, T, ND>
+impl<F> BBox<state::Inexistent, F, 2>
 where
+    F: Pod + Zeroable + Float + std::fmt::Debug,
+    [F; 2]: Pod + Zeroable,
+{
+    /// Create a new square [`BBox`] from the length of a side.
+    ///
+    /// The min of the [`BBox`] is always `[0, 0]`. The max is always positive.
+    pub fn square(
+        length: F,
+        inset: F,
+    ) -> Result<BBox<state::Good, F, 2>, BBox<state::Bad, F, 2>>
+    where
+        vec2<F>: TryFrom<[F; 2], Error = Point<state::Bad, F, 2>>,
+    {
+        let min =
+            vec2::try_from([F::zero() + inset, F::zero() + inset]).unwrap();
+        let max = vec2::try_from([length - inset, length - inset]).map_err(
+            |max| BBox {
+                min: min.into(),
+                max: max.into(),
+            },
+        )?;
+
+        BBox::from_min_max(min, max)
+    }
+}
+
+// Implementation for when the BBox is in a [`Read`]able state.
+impl<S, T, const ND: usize> BBox<S, T, ND>
+where
+    S: state::Read,
     T: Pod + Zeroable,
     [T; ND]: Pod + Zeroable,
 {
-    /// A [`BBox`] contains a point if all of the point's coordinates are
+    /// A [`BBox`] contains a [`point`] if all of the point's coordinates are
     /// between the box's min and max coordinates.
     pub fn contains(&self, point: &Point<state::Good, T, ND>) -> bool
     where
@@ -134,90 +187,156 @@ where
     }
 }
 
-impl BBox<state::Good, f32, 2>
+impl<S, T> BBox<S, T, 2>
 where
-    f32: Pod + Zeroable,
-    [f32; 2]: Pod + Zeroable,
+    S: state::Read,
+    T: Pod + Zeroable,
+    [T; 2]: Pod + Zeroable,
 {
+    /// The left-most coordinate of a [`BBox`].
+    pub fn left(&self) -> T {
+        self.min[0]
+    }
+    /// The right-most coordinate of a [`BBox`].
+    pub fn right(&self) -> T {
+        self.max[0]
+    }
+    /// The top-most coordinate of a [`BBox`].
+    pub fn top(&self) -> T {
+        self.min[1]
+    }
+    /// The bottom-most coordinate of a [`BBox`].
+    pub fn bottom(&self) -> T {
+        self.max[1]
+    }
+
     /// The width of a two-dimensional [`BBox`].
-    pub fn width(&self) -> f32 {
+    pub fn width(&self) -> T
+    where
+        T: Sub<Output = T>,
+    {
         self.max[0] - self.min[0]
     }
 
     /// The height of a two-dimensional [`BBox`].
-    pub fn height(&self) -> f32 {
+    pub fn height(&self) -> T
+    where
+        T: Sub<Output = T>,
+    {
         self.max[1] - self.min[1]
     }
+}
 
-    /// Create a new square [`BBox`] from the length of a side.
-    ///
-    /// The min of the [`BBox`] is always `[0, 0]`. The max is always positive.
-    pub fn square(
-        length: f32,
-    ) -> Result<BBox<state::Good, f32, 2>, BBox<state::Bad, f32, 2>> {
-        let length = length.abs();
-        let min = Point::try_from([0.0, 0.0]).map_err(|min| BBox {
-            min,
-            max: Point {
-                data: [length, length],
-                state: std::marker::PhantomData::<state::Bad>,
-            },
-        })?;
-        let max = Point::try_from([length, length]).map_err(|max| BBox {
-            min: min.into(),
-            max,
-        })?;
+/// Iterate a grid of infinite [`BBox`]es. Zip this with something. Good 'til
+/// 65k elements.
+pub(crate) struct GridIter<S, F>
+where
+    S: state::Read,
+    F: Pod + Zeroable + Float,
+    [F; 2]: Pod + Zeroable,
+{
+    edge_length: F,
+    border: F,
+    n_cols: u8,
+    bounds: BBox<state::Good, F, 2>,
+    i: u16,
+    state: std::marker::PhantomData<S>,
+}
 
-        BBox::from_min_max(min, max)
-    }
-
-    /// Create a grid of square [`BBox`]es from `N` number of [`BBox`]es and a
-    /// `length` of a side. [`None`] is returned if the length is zero, NaN, or
-    /// Inf.
-    ///
-    /// returns (n_cols, offsets)
-    ///
-    /// # Panics
-    /// * If the row or column count is greater than `u16::MAX`.
-    pub fn try_layout_grid_positions<const N: usize>(
-        &self,
-        length: f32,
-        scroll_offset: f32,
-        aspect_ratio: f32,
-    ) -> Option<[vec2<f32>; N]> {
-        let length = length.abs();
-        if length == 0.0 || length.is_nan() || length.is_infinite() {
+impl<S, F> GridIter<S, F>
+where
+    S: state::Read,
+    F: Pod + Zeroable + Float,
+    [F; 2]: Pod + Zeroable,
+    BBox<state::Good, F, 2>: From<BBox<S, F, 2>>,
+{
+    fn new(
+        bounds: BBox<state::Good, F, 2>,
+        edge_length: F,
+        start: u16,
+    ) -> Option<GridIter<state::Good, F>>
+    where
+        F: Float,
+    {
+        // The edge_length of a square tile.
+        let edge_length = edge_length.abs();
+        if edge_length == F::zero()
+            || edge_length > bounds.width()
+            || edge_length.is_nan()
+            || edge_length.is_infinite()
+        {
             return None;
         }
 
-        // Only Good Points can be assigned to this array.
-        let mut points = [Point {
-            data: [0.0, 0.0],
-            state: std::marker::PhantomData::<state::Good>,
-        }; N];
+        let n_cols: u32 = NumCast::from(bounds.width() / edge_length).unwrap();
+        let n_cols: u8 = n_cols.try_into().unwrap();
 
-        // Length is non-zero, so division by zero is impossible. It is also
-        // always positive, so the cast to u16 can't fail.
-        let cols: usize = num::NumCast::from(self.width() / length).unwrap();
+        // The border in between each tile is the remainder of the division
+        // divided by the number of borders, which is the number of columns + 1
+        // (because there is an extra border on one side).
+        //
+        // This is used to center the grid within the bounds.
+        let border = (bounds.width() % edge_length)
+            / (NumCast::from(n_cols + 1).unwrap());
 
-        // The remainder of the division we'll chop up evenly between the rows.
-        let border = (self.width() % length)
-            / (<f32 as num::NumCast>::from(cols).unwrap() + 1.0);
+        Some(GridIter {
+            edge_length,
+            border,
+            bounds,
+            n_cols,
+            i: start,
+            state: std::marker::PhantomData,
+        })
+    }
+}
 
-        for (i, col) in (0..N).zip((0..cols).cycle()) {
-            let row = f32::try_from(u16::try_from(i / cols).unwrap()).unwrap();
-            let col = f32::try_from(u16::try_from(col).unwrap()).unwrap();
+impl Iterator for GridIter<state::Good, f32> {
+    type Item = BBox<state::Good, f32, 2>;
 
-            let x = col * (length + border) + border;
-            let y = row * (length + border) + border;
+    fn next(&mut self) -> Option<Self::Item> {
+        let row = (self.i / self.n_cols as u16) as f32;
+        let col = (self.i % self.n_cols as u16) as f32;
 
-            points[i] = [x, (-y + scroll_offset) * aspect_ratio]
-                .try_into()
-                .ok()
-                .unwrap();
+        let x = self.bounds.min[0]
+            + (col * (self.edge_length + self.border) + self.border)
+            + self.bounds.width() / 2.0;
+        let y = self.bounds.min[1]
+            - (row * (self.edge_length + self.border) + self.border)
+            + self.bounds.height() / 2.0;
+
+        self.i += 1;
+
+        Some(
+            // We want to panic if any of these conversions fail, since it
+            // means we've made an incorrect assumption about the grid. If
+            // somehow we reach infinity, this will panic.
+            BBox::from_min_max(
+                [x, y].try_into().unwrap(),
+                [x + self.edge_length, y + self.edge_length]
+                    .try_into()
+                    .unwrap(),
+            )
+            .unwrap(),
+        )
+    }
+}
+
+impl BBox<state::Good, f32, 2> {
+    pub(crate) fn grid(
+        &self,
+        edge_length: f32,
+        start: u16,
+    ) -> GridIter<state::Good, f32> {
+        GridIter::new(*self, edge_length, start).unwrap()
+    }
+}
+
+impl Default for BBox<state::Good, f32, 2> {
+    fn default() -> Self {
+        Self {
+            min: Point::try_from([0.0, 0.0]).unwrap(),
+            max: Point::try_from([1.0, 1.0]).unwrap(),
         }
-
-        Some(points)
     }
 }
 
@@ -244,8 +363,24 @@ where
 {
 }
 
+#[cfg(feature = "serde")]
+impl<T, const ND: usize> serde::Serialize for BBox<state::Good, T, ND>
+where
+    T: serde::Serialize + Pod + Zeroable,
+    [T; ND]: serde::Serialize + Pod + Zeroable,
+{
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        (self.min, self.max).serialize(serializer)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::marker::PhantomData;
+
     use super::*;
 
     #[test]
@@ -285,48 +420,119 @@ mod tests {
     }
 
     #[test]
-    fn test_layout_positions() {
-        let layout_box = BBox::from_min_max(
-            Point::try_from([0.0, 0.0]).unwrap(),
-            Point::try_from([5.0, 5.0]).unwrap(),
-        )
-        .unwrap();
+    fn test_grid() {
+        const BOUNDS: BBf32x2<state::Good> = BBf32x2 {
+            min: Point {
+                data: [-1.0, -1.0],
+                state: PhantomData,
+            },
+            max: Point {
+                data: [1.0, 1.0],
+                state: PhantomData,
+            },
+        };
 
-        let length = 1.0;
+        const EDGE_LEN: f32 = 0.5;
 
-        let positions = layout_box
-            .try_layout_grid_positions::<12>(length, 0.0, 1.0)
-            .unwrap();
+        let mut grid = BOUNDS.grid(EDGE_LEN, 0);
 
-        assert_eq!(positions[0], Point::try_from([0.0, 0.0]).unwrap());
-        assert_eq!(positions[1], Point::try_from([1.0, 0.0]).unwrap());
-        assert_eq!(positions[2], Point::try_from([2.0, 0.0]).unwrap());
-        assert_eq!(positions[3], Point::try_from([3.0, 0.0]).unwrap());
-        assert_eq!(positions[4], Point::try_from([4.0, 0.0]).unwrap());
-        assert_eq!(positions[5], Point::try_from([0.0, -1.0]).unwrap());
-        assert_eq!(positions[6], Point::try_from([1.0, -1.0]).unwrap());
-        assert_eq!(positions[7], Point::try_from([2.0, -1.0]).unwrap());
-        assert_eq!(positions[8], Point::try_from([3.0, -1.0]).unwrap());
-        assert_eq!(positions[9], Point::try_from([4.0, -1.0]).unwrap());
-        assert_eq!(positions[10], Point::try_from([0.0, -2.0]).unwrap());
-        assert_eq!(positions[11], Point::try_from([1.0, -2.0]).unwrap());
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([-1.0, -1.0]).unwrap(),
+                    Point::try_from([-0.5, -0.5]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
 
-        let layout_box = BBox::from_min_max(
-            Point::try_from([0.0, 0.0]).unwrap(),
-            Point::try_from([1.0, 1.0]).unwrap(),
-        )
-        .unwrap();
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([-0.5, -1.0]).unwrap(),
+                    Point::try_from([0.0, -0.5]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
 
-        let length = 0.5;
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([0.0, -1.0]).unwrap(),
+                    Point::try_from([0.5, -0.5]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
 
-        let positions = layout_box
-            .try_layout_grid_positions::<5>(length, 0.0, 1.0)
-            .unwrap();
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([0.5, -1.0]).unwrap(),
+                    Point::try_from([1.0, -0.5]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
 
-        assert_eq!(positions[0], Point::try_from([0.0, 0.0]).unwrap());
-        assert_eq!(positions[1], Point::try_from([0.5, 0.0]).unwrap());
-        assert_eq!(positions[2], Point::try_from([0.0, -0.5]).unwrap());
-        assert_eq!(positions[3], Point::try_from([0.5, -0.5]).unwrap());
-        assert_eq!(positions[4], Point::try_from([0.0, -1.0]).unwrap());
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([-1.0, -0.5]).unwrap(),
+                    Point::try_from([-0.5, 0.0]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
+
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([-0.5, -0.5]).unwrap(),
+                    Point::try_from([0.0, 0.0]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
+
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([0.0, -0.5]).unwrap(),
+                    Point::try_from([0.5, 0.0]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
+
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([0.5, -0.5]).unwrap(),
+                    Point::try_from([1.0, 0.0]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
+
+        assert_eq!(
+            grid.next(),
+            Some(
+                BBox::from_min_max(
+                    Point::try_from([-1.0, 0.0]).unwrap(),
+                    Point::try_from([-0.5, 0.5]).unwrap(),
+                )
+                .unwrap()
+            )
+        );
     }
 }

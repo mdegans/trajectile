@@ -1,3 +1,5 @@
+use std::marker::PhantomData;
+
 use bytemuck::{Pod, Zeroable};
 use static_assertions::const_assert_eq;
 use wgpu::VertexFormat;
@@ -146,6 +148,26 @@ pub struct Instance {
     pub offset_x_y: vec2<f32>,
     /// UV offset for the tile.
     pub offset_u_v: vec2<f32>,
+}
+
+impl Default for Instance {
+    fn default() -> Self {
+        Self {
+            color: vec4 {
+                data: [0.0, 0.0, 0.0, 1.0],
+                state: PhantomData,
+            },
+            // Default physical position is off screen
+            offset_x_y: vec2 {
+                data: [-2.0, -2.0],
+                state: PhantomData,
+            },
+            offset_u_v: vec2 {
+                data: [0.0, 0.0],
+                state: PhantomData,
+            },
+        }
+    }
 }
 
 const_assert_eq!(std::mem::size_of::<Instance>(), 32);

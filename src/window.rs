@@ -81,7 +81,7 @@ pub struct Window<T: 'static> {
     /// Window bind group.
     window_bind_group: wgpu::BindGroup,
     /// Menu screen.
-    menu: MenuScreen<state::Render>,
+    menu: MenuScreen<state::Render, T>,
     /// A mapping of device IDs to strokes for each button. This is used for
     /// detecting [`AppEvent::Click`] and [`AppEvent::Flick`].
     strokes: HashMap<DeviceId, Vec<(Instant, Touch)>>,
@@ -706,7 +706,7 @@ impl<T> Window<T> {
                     self.menu.n_cols =
                         // 2.0 because it's the width of the window in
                         // normalized device coordinates.
-                        (2.0 / self.menu.uniform.edge_length) as u32;
+                        ((2.0 / self.menu.uniform.edge_length) as u32).try_into().unwrap();
                     log::info!(
                         "Touchpad magnify change: Columns: {:?} Edge length; {:?}",
                         self.menu.n_cols,

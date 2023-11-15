@@ -1,16 +1,16 @@
 use bytemuck::{Pod, Zeroable};
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::event::VirtualKeyCode;
 
-use std::{borrow::Cow, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 
 pub mod tile;
 pub use tile::Tile;
 
 use crate::{
     geometry::{point::vec2, BBox},
-    model::vertex::Instance,
+    model::{texture::atlas::SubTexture, vertex::Instance},
     object::state::{self},
 };
 
@@ -26,6 +26,17 @@ const SCALE_SNAP_POINTS: [f32; 6] = [
     0.666666666, // Should be enough precision for anyone.
     1.0,
 ];
+
+const WINDOW_BOUNDS: BBox<state::Good, f32, 2> = BBox {
+    min: vec2 {
+        data: [-1.0, -1.0],
+        state: std::marker::PhantomData::<state::Good>,
+    },
+    max: vec2 {
+        data: [1.0, 1.0],
+        state: std::marker::PhantomData::<state::Good>,
+    },
+};
 
 impl Default for Menu {
     fn default() -> Self {
@@ -127,17 +138,19 @@ impl MenuUniform {
     }
 }
 
-pub struct MenuScreen<S> {
+pub struct MenuScreen<S, T: 'static> {
     /// Current number of columns.
-    pub(crate) n_cols: u32,
+    pub(crate) n_cols: u8,
     pub(crate) scroll_offset: f32,
     pub(crate) menu: Menu,
     pub(crate) uniform: MenuUniform,
     pub(crate) uniform_buffer: wgpu::Buffer,
     pub(crate) visible: bool,
     pub(crate) instances: [crate::model::vertex::Instance; 256],
+    pub(crate) highlight: [f32; 256],
+    pub(crate) subtextures: BTreeMap<u16, SubTexture<T>>,
     pub(crate) instance_buffer: wgpu::Buffer,
-    pub(crate) selected: u32,
+    pub(crate) selected: u16,
     pub(crate) center_on_selected: bool,
     /// The snap points for the current edge length (tile size). This is used to
     /// snap the edge length to the closest snap point. They are the intervals
@@ -146,8 +159,11 @@ pub struct MenuScreen<S> {
     state: std::marker::PhantomData<S>,
 }
 
-impl MenuScreen<state::Inexistent> {
-    pub fn new(menu: Menu, device: &wgpu::Device) -> MenuScreen<state::Render> {
+impl<T> MenuScreen<state::Inexistent, T> {
+    pub fn new(
+        menu: Menu,
+        device: &wgpu::Device,
+    ) -> MenuScreen<state::Render, T> {
         let uniform = MenuUniform::DEFAULT;
         let uniform_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -157,7 +173,7 @@ impl MenuScreen<state::Inexistent> {
                     | wgpu::BufferUsages::COPY_DST,
             });
 
-        let instances = [Instance::zeroed(); 256];
+        let instances = [Instance::default(); 256];
         let instance_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Instance Buffer"),
@@ -175,11 +191,13 @@ impl MenuScreen<state::Inexistent> {
         MenuScreen {
             scroll_offset: 0.0,
             menu,
-            n_cols: (2.0 / uniform.edge_length) as u32,
+            n_cols: ((2.0 / uniform.edge_length) as u16).try_into().unwrap(),
             uniform,
             uniform_buffer,
             instances,
             selected: 0,
+            highlight: [0.0; 256],
+            subtextures: BTreeMap::new(),
             center_on_selected: true,
             snap_point_intervals,
             instance_buffer,
@@ -189,7 +207,7 @@ impl MenuScreen<state::Inexistent> {
     }
 }
 
-impl MenuScreen<state::Render> {
+impl<T> MenuScreen<state::Render, T> {
     /// Handle keyboard input.
     pub fn navigate(&mut self, code: VirtualKeyCode) {
         if matches!(code, VirtualKeyCode::Escape) {
@@ -204,22 +222,22 @@ impl MenuScreen<state::Render> {
         let old = self.selected;
         match code {
             VirtualKeyCode::Up => {
-                if self.n_cols > self.selected {
+                if self.n_cols as u16 > self.selected {
                     // Wrap around to last
                     self.selected =
-                        (self.menu.children.len().saturating_sub(1)) as u32;
+                        (self.menu.children.len().saturating_sub(1)) as u16;
                 } else {
-                    self.selected -= self.n_cols;
+                    self.selected -= self.n_cols as u16;
                 }
             }
             VirtualKeyCode::Down => {
-                if self.selected + self.n_cols
-                    >= self.menu.children.len() as u32
+                if self.selected + self.n_cols as u16
+                    >= self.menu.children.len() as u16
                 {
                     // Wrap around to first
                     self.selected = 0;
                 } else {
-                    self.selected += self.n_cols;
+                    self.selected += self.n_cols as u16;
                 }
             }
             VirtualKeyCode::Left => {
@@ -227,7 +245,7 @@ impl MenuScreen<state::Render> {
                     self.selected -= 1;
                 } else {
                     // Wrap around
-                    self.selected = self.menu.children.len() as u32 - 1;
+                    self.selected = self.menu.children.len() as u16 - 1;
                 }
             }
             VirtualKeyCode::Right => {
@@ -236,7 +254,7 @@ impl MenuScreen<state::Render> {
             _ => {}
         };
 
-        self.selected %= self.menu.children.len() as u32;
+        self.selected %= self.menu.children.len() as u16;
 
         if old != self.selected {
             self.on_selection_change();
@@ -300,46 +318,58 @@ impl MenuScreen<state::Render> {
 
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
-        const WINDOW_BOUNDS: BBox<state::Good, f32, 2> = BBox {
-            min: vec2 {
-                data: [-1.0, -1.0],
-                state: std::marker::PhantomData::<state::Good>,
-            },
-            max: vec2 {
-                data: [1.0, 1.0],
-                state: std::marker::PhantomData::<state::Good>,
-            },
-        };
+        // The start of the visible grid is the current tile minus 127 tiles.
+        let start = self.selected.saturating_sub(127);
+        let mut end = start;
 
-        let offset_x_y: [vec2<f32>; 256] = WINDOW_BOUNDS
-            .try_layout_grid_positions(
-                self.uniform.edge_length,
-                self.scroll_offset,
-                self.uniform.aspect_ratio,
-            )
-            // We want to panic if the failure conditions for
-            // try_layout_grid_positions are met.
-            .unwrap();
+        // Infinite grid iterator starting at the start.
+        let offset_x_y = WINDOW_BOUNDS
+            .grid(self.uniform.edge_length, start.try_into().unwrap())
+            .map(|bbx| bbx.min);
 
-        for (i, (instance, offset_x_y)) in (0..=u8::MAX)
-            .zip(self.instances.iter_mut().zip(offset_x_y.into_iter()))
+        // Tiles, starting at start.
+        let tiles = self.menu.children[start as usize..].iter();
+
+        for (i, ((offset_x_y, tile), instance)) in (0..u8::MAX)
+            .zip(offset_x_y.zip(tiles).zip(self.instances.iter_mut()))
         {
-            instance.offset_x_y = offset_x_y;
-            instance.offset_u_v.data[0] = 1.0 / 16.0 * f32::from(i % 16u8);
-            instance.offset_u_v.data[1] = 1.0 / 16.0 * f32::from(i / 16u8);
+            end = (i as u16).wrapping_add(start);
 
-            if i != self.selected as u8 {
-                instance.color.data[0] *= 0.95;
-                instance.color.data[1] *= 0.95;
-                instance.color.data[2] *= 0.95;
+            instance.offset_x_y.data[0] = offset_x_y[0];
+            instance.offset_x_y.data[1] = (offset_x_y[1] + self.scroll_offset)
+                * self.uniform.aspect_ratio;
+
+            if let Some(subtexture) = self.subtextures.get(&(i as u16 + start))
+            {
+                // Tile has associated texture. Set the UV offset.
+                instance.offset_u_v = subtexture.uv().min;
             } else {
-                // Selected instance. Highlight it and set alpha to 1.0.
-                instance.color.data[0] = 0.25;
-                instance.color.data[1] = 0.25;
-                instance.color.data[2] = 0.25;
-                instance.color.data[3] = 1.0;
+                // Tile has no associated texture. Set the UV offset to zero.
+                instance.offset_u_v = vec2::zeroed();
             }
+
+            // Set the color of the tile.
+            instance.color = tile.color();
+
+            let highlight = &mut self.highlight[i as usize];
+
+            // Set the highlight of the tile.
+            if self.selected != (i as u16 + start) {
+                // Not selected, fade out.
+                *highlight *= 0.9;
+            } else {
+                // Selected, set to 0.25
+                *highlight = 0.25;
+            }
+
+            // Add the highlight to the color.
+            instance.color.data[0] += *highlight;
+            instance.color.data[1] += *highlight;
+            instance.color.data[2] += *highlight;
         }
+
+        debug_assert!(end >= start);
+        debug_assert!(end - start <= 255);
 
         queue.write_buffer(
             &self.instance_buffer,
@@ -363,24 +393,28 @@ impl MenuScreen<state::Render> {
             });
         self.uniform.edge_length =
             ((self.uniform.edge_length * 15.0) + closest_edge_length) / 16.0;
-        self.n_cols =
-                // 2.0 because it's the width of the window in
-                // normalized device coordinates.
-                (2.0 / self.uniform.edge_length) as u32;
+
+        // columns must be updated after edge length, but before scroll offset.
+        self.n_cols = ((WINDOW_BOUNDS.width() / self.uniform.edge_length)
+            as u16)
+            .try_into()
+            .unwrap();
 
         // This snaps the "camera" to the target tile. This works at all zoom
         // levels.
         if self.center_on_selected {
             // Ok, so the target position for the "camera" is the edge length
             // * row of the selected tile.
-            let row = (self.selected / self.n_cols)
+            let row = (self.selected / self.n_cols as u16)
                 // This puts the tile closer to the center of the screen and it
                 // works at all zoom levels.
-                .saturating_sub(self.n_cols.ilog2().saturating_sub(1));
+                .saturating_sub(
+                    self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
+                );
             // So this is the same formula used in bbox::try_layout... It might
             // be better for that function to return the border.
-            let border =
-                (2.0 % self.uniform.edge_length) / (self.n_cols as f32 + 1.0);
+            let border = (WINDOW_BOUNDS.width() % self.uniform.edge_length)
+                / (self.n_cols as f32 + 1.0);
             let target_offset =
                 (self.uniform.edge_length + border) * row as f32;
 
