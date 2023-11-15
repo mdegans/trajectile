@@ -1,3 +1,5 @@
+use std::vec;
+
 use bytemuck::Pod;
 use image::ImageResult;
 use wgpu::Device;
@@ -9,9 +11,12 @@ pub use texture::Texture;
 
 pub mod vertex;
 
-use crate::object::{
-    state::{self, State},
-    Object,
+use crate::{
+    geometry::point::vec1,
+    object::{
+        state::{self, HasState, State},
+        Object,
+    },
 };
 
 use material::{DefaultMaterial, Material};
@@ -28,6 +33,11 @@ pub trait HasMaterials {
 pub struct ModelData<'v, 'i, V, I> {
     meshes: Vec<Mesh<'v, 'i, V, I>>,
     materials: Vec<Box<dyn Material>>,
+}
+
+impl<'v, 'i, V, I> HasState for ModelData<'v, 'i, V, I> {
+    /// ModelData is always in the [`Good`] state.
+    type State = state::Good;
 }
 
 impl<'v, 'i, V, I> HasMaterials for ModelData<'v, 'i, V, I> {
@@ -67,17 +77,18 @@ pub struct GpuModelData<I> {
     pub materials: Vec<MaterialData>,
 }
 
-pub type GpuModel<S, I> = Object<S, GpuModelData<I>, f32>;
+impl<I> HasState for GpuModelData<I> {
+    type State = state::Render;
+}
 
-impl<S: State, I> GpuModel<S, I> {}
+pub type GpuModel<S, I> = Object<S, GpuModelData<I>>;
 
 /// A [`Model`] is an [`Object`] with [`ModelData`].
-pub type Model<'v, 'i, S, V, I> = Object<S, ModelData<'v, 'i, V, I>, f32>;
+pub type Model<'v, 'i, S, V, I> = Object<S, ModelData<'v, 'i, V, I>>;
 
-impl<'i, 'v, S, V, I> HasMaterials for Model<'i, 'v, S, V, I>
+impl<'i, 'v, V, I> HasMaterials for Model<'i, 'v, state::Good, V, I>
 where
     ModelData<'i, 'v, V, I>: HasMaterials,
-    S: State,
 {
     fn materials(&self) -> &[Box<dyn Material>] {
         self.data.materials()
@@ -93,7 +104,7 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
         &self,
         device: &Device,
         texture: &texture::Texture,
-    ) -> ImageResult<GpuModel<state::Good, mesh::IndexU16>>
+    ) -> ImageResult<GpuModel<state::Render, mesh::IndexU16>>
     where
         V: HasVertexBufferLayout + Pod,
     {
@@ -118,9 +129,16 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
 
         Ok(GpuModel {
             label: format!("{}-gpu", self.label).into(),
-            location: self.location,
-            rotation: self.rotation,
-            scale: self.scale,
+            meta: crate::object::Metadata {
+                location: self.meta.location,
+                rotation: self.meta.rotation,
+                scale: self.meta.scale,
+                pad: vec1 {
+                    data: [0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+                pad2: self.meta.pad2,
+            },
             data: GpuModelData { meshes, materials },
             state: std::marker::PhantomData,
         })

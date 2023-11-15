@@ -1,31 +1,43 @@
 use wgpu::Device;
 
-use crate::geometry::point::vec3;
+use crate::geometry::point::{vec1, vec2};
+
+use self::state::HasState;
 
 pub mod state;
 
+/// [`Renderable`] is implemented for [`Object`]s that can be rendered.
 trait Renderable {
     // todo
     fn render(&self, device: &Device);
 }
 
-/// An `Object` wraps a `T` with transform data and a [`State`].
+/// Transform data for an [`Object`].
+#[derive(Clone, Debug)]
+#[repr(C)]
+pub struct Metadata {
+    pub location: vec2<f32>,
+    pub scale: vec2<f32>,
+    pub rotation: vec1<f32>,
+    pub pad: vec1<f32>,
+    pub pad2: vec2<f32>,
+}
+
+/// An `Object` wraps a `T` with transform data and a [`State`]. State will
+/// always match the state of underlying data.
 #[repr(C)]
 #[derive(Clone, Debug)]
-pub struct Object<S, T, F>
+pub struct Object<S, T>
 where
     S: state::State,
+    Self: HasState<State = S>,
 {
     /// Object label. This is used for debugging.
     pub label: std::borrow::Cow<'static, str>,
-    /// Location of the object in the [`Scene`].
-    ///
-    /// [`Scene`]: crate::scene::Scene
-    pub location: vec3<F>,
-    /// Euler rotation of the object in the [`Scene`].
-    pub rotation: vec3<F>,
-    /// Scale of the object in the [`Scene`].
-    pub scale: vec3<F>,
+    /// Metadata for the object. This can offset the vertices of a [`Mesh`] or
+    /// otherwise transform the object on an object level. This probably belongs
+    /// in a uniform buffer indexed by the object index.
+    pub meta: Metadata,
     /// The object that should have a transform. Object transforms are stored in
     /// the [`Scene`] and used to render [`Renderable`] [`Object`]s.
     pub data: T,
@@ -35,24 +47,49 @@ where
     pub state: std::marker::PhantomData<S>,
 }
 
-/// [`Object`] with [`f32`] transform.
-pub type ObjectF32<S, T> = Object<S, T, f32>;
-
-impl<S, T> From<T> for ObjectF32<S, T>
+impl<S, T> From<T> for Object<S, T>
 where
     S: state::State,
+    T: HasState<State = S>,
 {
     /// A [`Object`] with a [`f32`] transform can be converted [`From`] any `T`.
     fn from(data: T) -> Self {
         Self {
             label: std::borrow::Cow::Borrowed(std::any::type_name::<T>()),
-            location: [0.0, 0.0, 0.0].try_into().unwrap(),
-            rotation: [0.0, 0.0, 0.0].try_into().unwrap(),
-            scale: [1.0, 1.0, 1.0].try_into().unwrap(),
+            meta: Metadata {
+                location: vec2 {
+                    data: [0.0, 0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+                rotation: vec1 {
+                    data: [0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+                scale: vec2 {
+                    data: [1.0, 1.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+                pad: vec1 {
+                    data: [0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+                pad2: vec2 {
+                    data: [0.0, 0.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+            },
             data,
             state: std::marker::PhantomData,
         }
     }
+}
+
+impl<S, T> HasState for Object<S, T>
+where
+    S: state::State,
+    T: HasState<State = S>,
+{
+    type State = T::State;
 }
 
 /// Provides the [`visible`] and [`hidden`] methods to check object visibility.
@@ -74,10 +111,10 @@ pub trait Visible {
 
 /// [`Renderable`] is implemented for [`Object`]s that have [`Renderable`]
 /// `data` and are [`Visible`].
-impl<T, F> Renderable for Object<state::Render, T, F>
+impl<T> Renderable for Object<state::Render, T>
 where
     Self: Visible,
-    T: Renderable,
+    T: HasState<State = state::Render> + Renderable,
 {
     fn render(&self, device: &Device) {
         // FIXME: The transform needs to be applied here. This is a placeholder

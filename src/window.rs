@@ -22,7 +22,7 @@ use crate::{
         material::{Material, TileMaterial},
         mesh::{self, HasIndexFormat},
         texture::atlas,
-        vertex::{DefaultInstance, DefaultVertex, HasVertexBufferLayout},
+        vertex::{HasVertexBufferLayout, Instance, Vertex},
         GpuModel, HasMaterials,
     },
     object::state,
@@ -117,7 +117,7 @@ pub struct Window<T: 'static> {
     /// detecting [`AppEvent::Click`] and [`AppEvent::Flick`].
     strokes: HashMap<DeviceId, Vec<(Instant, Touch)>>,
     /// Temporary plane mesh for testing.
-    gpu_plane: GpuModel<state::Good, mesh::IndexU16>,
+    gpu_plane: GpuModel<state::Render, mesh::IndexU16>,
     /// Plane ol instance transforms. These are just x, y offsets. 64 tiles is
     /// the maximum number of tiles that can fit on the screen at once. These
     /// are updated after all other work is done in the `render` function, so
@@ -131,7 +131,7 @@ pub struct Window<T: 'static> {
     // to both positions and we can do a screen space directional blur since
     // this is a 2d app and we know the direction of the motion and velocity at
     // any given time. There may be a builtin function we can use.
-    instances: [crate::model::vertex::DefaultInstance; 256],
+    instances: [crate::model::vertex::Instance; 256],
     /// The snap points for the current edge length (tile size). This is used to
     /// snap the edge length to the closest snap point. They are the intervals
     /// between
@@ -259,7 +259,7 @@ impl<T> Window<T> {
                 label: Some("window_bind_group"),
             });
 
-        let instances = [DefaultInstance::zeroed(); 256];
+        let instances = [Instance::zeroed(); 256];
         let instance_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Instance Buffer"),
@@ -1038,9 +1038,9 @@ impl<T> Window<T> {
                 entry_point: "vs_main",
                 buffers: &[
                     // Tile mesh
-                    DefaultVertex::vertex_buffer_layout(),
+                    Vertex::vertex_buffer_layout(),
                     // Tile instance data
-                    DefaultInstance::vertex_buffer_layout(),
+                    Instance::vertex_buffer_layout(),
                 ],
             },
             fragment: Some(wgpu::FragmentState {

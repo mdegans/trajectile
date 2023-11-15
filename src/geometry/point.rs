@@ -4,6 +4,8 @@ use num::Float;
 use crate::{model::vertex::HasVertexFormat, object::state};
 
 #[allow(non_camel_case_types)]
+pub type vec1<T> = Point<state::Good, T, 1>;
+#[allow(non_camel_case_types)]
 pub type vec2<T> = Point<state::Good, T, 2>;
 #[allow(non_camel_case_types)]
 pub type vec3<T> = Point<state::Good, T, 3>;

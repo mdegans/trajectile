@@ -3,6 +3,10 @@ use bytemuck::{Pod, Zeroable};
 /// [`State`] marks a type as representing a state. This is used to create a
 /// state machine with the [`TryInto`] trait.
 pub trait State {}
+/// [`HasState`] is implemented for types that have a [`State`].
+pub trait HasState {
+    type State: State;
+}
 
 /// Marker trait for [`State`]s that can be [`Read`] from.
 ///

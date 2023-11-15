@@ -106,16 +106,16 @@ impl HasVertexFormat for vec2<f32> {
 /// A 2d vertex with position, and uv coordinates.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
-pub struct DefaultVertex {
+pub struct Vertex {
     pub position: vec2<f32>,
     pub uv_coords: vec2<f32>,
 }
 
-const_assert_eq!(std::mem::size_of::<DefaultVertex>(), 16);
-const_assert_eq!(std::mem::align_of::<DefaultVertex>(), 4);
-const_assert_eq!(DefaultVertex::VERTEX_ATTRIBUTES.len(), 2);
+const_assert_eq!(std::mem::size_of::<Vertex>(), 16);
+const_assert_eq!(std::mem::align_of::<Vertex>(), 4);
+const_assert_eq!(Vertex::VERTEX_ATTRIBUTES.len(), 2);
 
-impl HasVertexAttributes for DefaultVertex {
+impl HasVertexAttributes for Vertex {
     const VERTEX_ATTRIBUTES: &'static [wgpu::VertexAttribute] = &[
         // Position
         wgpu::VertexAttribute {
@@ -126,20 +126,20 @@ impl HasVertexAttributes for DefaultVertex {
         // UV Coords
         wgpu::VertexAttribute {
             offset: std::mem::size_of::<vec2<f32>>() as wgpu::BufferAddress,
-            shader_location: 2,
+            shader_location: 1,
             format: vec2::<f32>::FORMAT,
         },
     ];
 }
 
-impl HasVertexStepMode for DefaultVertex {
+impl HasVertexStepMode for Vertex {
     const VERTEX_STEP_MODE: wgpu::VertexStepMode = wgpu::VertexStepMode::Vertex;
 }
 
 /// Per-instance data for a tile.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
-pub struct DefaultInstance {
+pub struct Instance {
     /// RGBA Color of the tile.
     pub color: vec4<f32>,
     /// Offset from the center of the tile.
@@ -148,38 +148,39 @@ pub struct DefaultInstance {
     pub offset_u_v: vec2<f32>,
 }
 
-const_assert_eq!(std::mem::size_of::<DefaultInstance>(), 32);
-const_assert_eq!(std::mem::align_of::<DefaultInstance>(), 4);
-const_assert_eq!(DefaultInstance::VERTEX_ATTRIBUTES.len(), 3);
+const_assert_eq!(std::mem::size_of::<Instance>(), 32);
+const_assert_eq!(std::mem::align_of::<Instance>(), 4);
+const_assert_eq!(Instance::VERTEX_ATTRIBUTES.len(), 3);
 
-impl HasVertexAttributes for DefaultInstance {
-    // TODO: Derive macro for this. This can be derived from the struct
-    // members and a parameter for the starting shader location. The offset of
-    // each member is the sum of the size of the previous members.
+impl HasVertexAttributes for Instance {
+    // TODO: Derive macro for this. This can be derived from the struct members
+    // and a parameter for the starting shader location. The offset of each
+    // member is the sum of the size of the previous members. The shader struct
+    // code can also be derived.
     const VERTEX_ATTRIBUTES: &'static [wgpu::VertexAttribute] = &[
         // Color
         wgpu::VertexAttribute {
             offset: 0,
-            shader_location: 5,
+            shader_location: 2,
             format: vec4::<f32>::FORMAT,
         },
         // Offset X/Y
         wgpu::VertexAttribute {
             offset: std::mem::size_of::<vec4<f32>>() as wgpu::BufferAddress,
-            shader_location: 6,
+            shader_location: 3,
             format: vec2::<f32>::FORMAT,
         },
         // Offset U/V
         wgpu::VertexAttribute {
             offset: std::mem::size_of::<vec4<f32>>() as wgpu::BufferAddress
                 + std::mem::size_of::<vec2<f32>>() as wgpu::BufferAddress,
-            shader_location: 7,
+            shader_location: 4,
             format: vec2::<f32>::FORMAT,
         },
     ];
 }
 
-impl HasVertexStepMode for DefaultInstance {
+impl HasVertexStepMode for Instance {
     const VERTEX_STEP_MODE: wgpu::VertexStepMode =
         wgpu::VertexStepMode::Instance;
 }
@@ -192,7 +193,7 @@ mod tests {
     fn test_colored_vertex() {
         use super::*;
         assert_eq!(
-            DefaultVertex::vertex_buffer_layout(),
+            Vertex::vertex_buffer_layout(),
             VertexBufferLayout {
                 array_stride: 16,
                 step_mode: VertexStepMode::Vertex,
@@ -206,7 +207,7 @@ mod tests {
                         format: vec2::<f32>::FORMAT,
                         offset: std::mem::size_of::<vec2<f32>>()
                             as wgpu::BufferAddress,
-                        shader_location: 2
+                        shader_location: 1
                     },
                 ]
             }

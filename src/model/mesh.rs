@@ -1,7 +1,7 @@
 use wgpu::{util::DeviceExt, Device, IndexFormat};
 
 use crate::{
-    model::vertex::{DefaultVertex, HasVertexBufferLayout},
+    model::vertex::{HasVertexBufferLayout, Vertex},
     object::state,
 };
 
@@ -155,17 +155,17 @@ where
 pub mod primitives {
     use crate::{geometry::point::vec2, object::state};
 
-    use super::{DefaultVertex, IndexU16, Mesh};
+    use super::{IndexU16, Mesh, Vertex};
 
     /// A 1x1 plane with a white color. It's top-left corner is at (0.0, 0.0).
-    pub const TILE_1X1_BLACK: &Mesh<'static, 'static, DefaultVertex, IndexU16> =
+    pub const TILE_1X1_BLACK: &Mesh<'static, 'static, Vertex, IndexU16> =
         &Mesh::new(
             Some("Plane"),
             &[
                 // The first vertex should start at the top left at 0.0.
                 // We'll scale around that so the top left corner can be aligned
                 // with the top left corner of the tile.
-                DefaultVertex {
+                Vertex {
                     position: vec2 {
                         data: [0.05, -0.05],
                         // TODO: fallible(?) const constructor.
@@ -178,7 +178,7 @@ pub mod primitives {
                 },
                 // Second, counter clockwise. Is the bottom left corner. It
                 // should be -1.0 on the y from the first vertex.
-                DefaultVertex {
+                Vertex {
                     position: vec2 {
                         data: [0.05, -0.95],
                         state: std::marker::PhantomData::<state::Good>,
@@ -190,7 +190,7 @@ pub mod primitives {
                 },
                 // Third is the bottom right corner. It should be all the way
                 // to the right (1.0) and all the way down (-1.0).
-                DefaultVertex {
+                Vertex {
                     position: vec2 {
                         data: [0.95, -0.95],
                         state: std::marker::PhantomData::<state::Good>,
@@ -202,7 +202,7 @@ pub mod primitives {
                 },
                 // Fourth is the top right corner. It should be all the way to
                 // the right (1.0) and all the back to the first's x (0.0).
-                DefaultVertex {
+                Vertex {
                     position: vec2 {
                         data: [0.95, -0.05],
                         state: std::marker::PhantomData::<state::Good>,
@@ -221,14 +221,14 @@ pub mod primitives {
 mod tests {
     use super::Mesh;
     use crate::geometry::point::vec2;
-    use crate::model::vertex::DefaultVertex;
+    use crate::model::vertex::Vertex;
     use crate::object::state;
 
     #[test]
     fn test_mesh() {
         let mesh = Mesh::new(
             Some("Test Mesh"),
-            &[DefaultVertex {
+            &[Vertex {
                 position: vec2 {
                     data: [0.0, 0.0],
                     state: std::marker::PhantomData::<state::Good>,

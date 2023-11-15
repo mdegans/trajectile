@@ -34,14 +34,14 @@ var<uniform> window: WindowUniform;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
-    @location(2) uv_coords: vec2<f32>,
+    @location(1) uv_coords: vec2<f32>,
     @builtin(instance_index) instance_index: u32,
 };
 
 struct InstanceInput {
-    @location(5) color: vec4<f32>,
-    @location(6) offset_x_y: vec2<f32>,
-    @location(7) offset_u_v: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) offset_x_y: vec2<f32>,
+    @location(4) offset_u_v: vec2<f32>,
 };
 
 struct VertexOutput {
@@ -107,7 +107,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         sample.x *= s;
         sample.y *= s;
         sample.z *= s;
+    } else {
+        // Find some work to put here. Something that can't happen with the
+        // cursor down and with similar complexity to the above.
     }
 
-    return vec4<f32>(sample.xyz, sample.w);
+    return sample;
 }
