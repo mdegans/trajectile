@@ -27,19 +27,6 @@ use crate::{
     object::state,
 };
 
-/// These are the snap points for tile edge length. The edge length will
-/// gravitate away from these values towards the interval of these values.
-/// This affects zooming and an animation.
-const SCALE_SNAP_POINTS: [f32; 6] = [
-    0.125,
-    0.333333333,
-    0.41666666666666663,
-    0.5,
-    // Hail Satan!
-    0.666666666, // Should be enough precision for anyone.
-    1.0,
-];
-
 /// Window uniform to pass to the shader.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -82,8 +69,6 @@ pub struct Window<T: 'static> {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    /// Current number of columns.
-    pub(crate) n_cols: u32,
     /// Current theme,
     theme: Theme,
     /// The current scale factor.
@@ -115,16 +100,6 @@ pub struct Window<T: 'static> {
     strokes: HashMap<DeviceId, Vec<(Instant, Touch)>>,
     /// Temporary plane mesh for testing.
     gpu_plane: GpuModel<state::Render, mesh::IndexU16>,
-    /// The snap points for the current edge length (tile size). This is used to
-    /// snap the edge length to the closest snap point. They are the intervals
-    /// between
-    /// [`SCALE_SNAP_POINTS`].
-    snap_point_intervals: Vec<f32>,
-    /// Whether the 2d camera should snap to the selected tile. This turns on
-    /// when a new selection is made and off when an event like flick or
-    /// touch scroll warrants it, since it's fine for the selection to be
-    /// off screen in many cases.
-    snap_to_selected: bool,
     /// The renderer.
     render_pipeline: wgpu::RenderPipeline,
     /// The 2D renderer.
@@ -246,12 +221,6 @@ impl<T> Window<T> {
                 label: Some("window_bind_group"),
             });
 
-        // Calculate intervals between snap points.
-        let intervals = SCALE_SNAP_POINTS
-            .windows(2)
-            .map(|win| (win[0] + win[1]) / 2.0)
-            .collect();
-
         let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
 
         Ok(Self {
@@ -268,12 +237,9 @@ impl<T> Window<T> {
             theme: Theme::Dark,
             strokes: HashMap::new(),
             window_bind_group,
-            n_cols: (2.0 / menu.uniform.edge_length) as u32,
             mouse_over: false,
-            snap_point_intervals: intervals,
             occluded: false,
             has_focus: false,
-            snap_to_selected: true,
             window_uniform_buffer,
             menu,
             gpu_plane: plane.to_gpu(&device, &atlas.texture).unwrap(),
@@ -532,32 +498,9 @@ impl<T> Window<T> {
                 state: ElementState::Pressed,
                 virtual_keycode: Some(code),
                 ..
-            } => {
-                if self.menu.navigate(code, self.n_cols) {
-                    // handle selection change
-                    self.on_selection_change();
-                }
-            }
+            } => self.menu.navigate(code),
             _ => {}
         };
-    }
-
-    /// Called when the selection changes.
-    fn on_selection_change(&mut self) {
-        // This is the previous frame's offset, which is actually what we want
-        // since the mouse position is off by a frame as well. They are both
-        // N-1, so it works out.
-        let bbox = self.menu.selected_plane_bbox();
-
-        // Turn snapping on.
-        self.snap_to_selected = true;
-
-        log::info!(
-            "Selection changed: (selectio, bbox, y_offset) ({:#?}, {:#?}, {:#?})",
-            self.menu.uniform.selected,
-            bbox,
-            self.menu.scroll_offset,
-        );
     }
 
     /// Called when modifier keys are pressed or released.
@@ -665,7 +608,7 @@ impl<T> Window<T> {
         log::debug!("Mouse wheel: {delta:?}");
 
         // We should turn snapping off if the user scrolls.
-        self.snap_to_selected = false;
+        self.menu.snap_to_selected = false;
 
         match delta {
             MouseScrollDelta::LineDelta(_, down) => {
@@ -762,7 +705,7 @@ impl<T> Window<T> {
                 // scaling around origin and the number of columns changes
                 // and the y jumps and as a result the "camera" can end up in
                 // the blackness of the void.
-                self.snap_to_selected = true;
+                self.menu.snap_to_selected = true;
             }
             TouchPhase::Moved => {
                 let old = self.menu.uniform.edge_length;
@@ -773,13 +716,13 @@ impl<T> Window<T> {
                     // This changes the number of columns. It only needs to
                     // change when the edge length changes (so far) and the edge
                     // length only changes here (so far). And in render.
-                    self.n_cols =
+                    self.menu.n_cols =
                         // 2.0 because it's the width of the window in
                         // normalized device coordinates.
                         (2.0 / self.menu.uniform.edge_length) as u32;
                     log::info!(
                         "Touchpad magnify change: Columns: {:?} Edge length; {:?}",
-                        self.n_cols,
+                        self.menu.n_cols,
                         self.menu.uniform.edge_length
                     );
                 }
@@ -975,52 +918,6 @@ impl<T> Window<T> {
             // buffer of 12 frames or so.
             let fps = (instant - self.last_frame_instant).as_secs_f64().recip();
             log::info!("FPS:{:.2}", fps);
-        }
-
-        // Cheapo animation. This snaps the edge length to the closest interval.
-        let closest_edge_length =
-            self.snap_point_intervals.iter().fold(0.0, |closest, len| {
-                if (self.menu.uniform.edge_length - len).abs()
-                    < (self.menu.uniform.edge_length - closest).abs()
-                {
-                    *len
-                } else {
-                    closest
-                }
-            });
-        self.menu.uniform.edge_length =
-            ((self.menu.uniform.edge_length * 15.0) + closest_edge_length)
-                / 16.0;
-        self.n_cols =
-                // 2.0 because it's the width of the window in
-                // normalized device coordinates.
-                (2.0 / self.menu.uniform.edge_length) as u32;
-
-        // This snaps the "camera" to the target tile. This works at all zoom
-        // levels.
-        if self.snap_to_selected {
-            // Ok, so the target position for the "camera" is the edge length
-            // * row of the selected tile.
-            let row = (self.menu.uniform.selected / self.n_cols)
-                // This puts the tile closer to the center of the screen and it
-                // works at all zoom levels.
-                .saturating_sub(self.n_cols.ilog2().saturating_sub(1));
-            // So this is the same formula used in bbox::try_layout... It might
-            // be better for that function to return the border.
-            let border = (2.0 % self.menu.uniform.edge_length)
-                / (self.n_cols as f32 + 1.0);
-            let target_offset =
-                (self.menu.uniform.edge_length + border) * row as f32;
-
-            // This is a hacky way of doing animation that will depend on the
-            // display refresh. Each iteration we get closer by a quarter of the
-            // distance. It also sets the y blur to the scroll delta over the
-            // previous frame.
-            let mut distance = self.menu.scroll_offset;
-            self.menu.scroll_offset =
-                ((self.menu.scroll_offset * 3.0) + target_offset) / 4.0;
-            distance -= self.menu.scroll_offset;
-            self.uniform.y_blur = (distance / 2.0).abs();
         }
 
         // This gets the texture that we'll render to from the surface.

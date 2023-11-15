@@ -14,6 +14,19 @@ use crate::{
     object::state::{self},
 };
 
+/// These are the snap points for tile edge length. The edge length will
+/// gravitate away from these values towards the interval of these values.
+/// This affects zooming and an animation.
+const SCALE_SNAP_POINTS: [f32; 6] = [
+    0.125,
+    0.333333333,
+    0.41666666666666663,
+    0.5,
+    // Hail Satan!
+    0.666666666, // Should be enough precision for anyone.
+    1.0,
+];
+
 impl Default for Menu {
     fn default() -> Self {
         Self {
@@ -95,7 +108,7 @@ impl Menu {
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct MenuUniform {
-    pub selected: u32,
+    pub y_blur: f32,
     pub visibility: f32,
     pub edge_length: f32,
     pub aspect_ratio: f32,
@@ -106,7 +119,7 @@ impl MenuUniform {
 
     const fn new() -> Self {
         Self {
-            selected: 0,
+            y_blur: 0.0,
             visibility: 0.0,
             edge_length: 0.25,
             aspect_ratio: 1.0,
@@ -115,6 +128,8 @@ impl MenuUniform {
 }
 
 pub struct MenuScreen<S> {
+    /// Current number of columns.
+    pub(crate) n_cols: u32,
     pub(crate) scroll_offset: f32,
     pub(crate) menu: Menu,
     pub(crate) uniform: MenuUniform,
@@ -122,6 +137,12 @@ pub struct MenuScreen<S> {
     pub(crate) visible: bool,
     pub(crate) instances: [crate::model::vertex::Instance; 256],
     pub(crate) instance_buffer: wgpu::Buffer,
+    pub(crate) selected: u32,
+    pub(crate) snap_to_selected: bool,
+    /// The snap points for the current edge length (tile size). This is used to
+    /// snap the edge length to the closest snap point. They are the intervals
+    /// between [`SCALE_SNAP_POINTS`].
+    snap_point_intervals: Vec<f32>,
     state: std::marker::PhantomData<S>,
 }
 
@@ -145,12 +166,22 @@ impl MenuScreen<state::Inexistent> {
                     | wgpu::BufferUsages::COPY_DST,
             });
 
+        // Calculate intervals between snap points.
+        let snap_point_intervals = SCALE_SNAP_POINTS
+            .windows(2)
+            .map(|win| (win[0] + win[1]) / 2.0)
+            .collect();
+
         MenuScreen {
             scroll_offset: 0.0,
             menu,
+            n_cols: (2.0 / uniform.edge_length) as u32,
             uniform,
             uniform_buffer,
             instances,
+            selected: 0,
+            snap_to_selected: true,
+            snap_point_intervals,
             instance_buffer,
             visible: true,
             state: std::marker::PhantomData::<state::Render>,
@@ -160,38 +191,56 @@ impl MenuScreen<state::Inexistent> {
 
 impl MenuScreen<state::Render> {
     /// Navigate the menu. Returns true if a selection has changed.
-    pub fn navigate(&mut self, code: VirtualKeyCode, n_cols: u32) -> bool {
+    pub fn navigate(&mut self, code: VirtualKeyCode) {
         if matches!(code, VirtualKeyCode::Escape) {
             self.toggle();
-            return false;
+            return;
         }
 
         if !self.visible {
-            return false;
+            return;
         }
 
-        let old = self.uniform.selected;
+        let old = self.selected;
         match code {
             VirtualKeyCode::Up => {
-                self.uniform.selected =
-                    self.uniform.selected.wrapping_sub(n_cols);
+                self.selected = self.selected.wrapping_sub(self.n_cols);
             }
             VirtualKeyCode::Down => {
-                self.uniform.selected = (self.uniform.selected + n_cols) % 256;
+                self.selected = self.selected + self.n_cols;
             }
             VirtualKeyCode::Left => {
-                self.uniform.selected =
-                    self.uniform.selected.wrapping_sub(1) % 256;
+                self.selected = self.selected.wrapping_sub(1);
             }
             VirtualKeyCode::Right => {
-                self.uniform.selected = (self.uniform.selected + 1) % 256;
+                self.selected = self.selected + 1;
             }
             _ => {}
         };
 
-        self.uniform.selected %= 256;
+        self.selected %= 256;
 
-        old != self.uniform.selected
+        if old != self.selected {
+            self.on_selection_change();
+        }
+    }
+
+    /// Called when the selection changes.
+    fn on_selection_change(&mut self) {
+        // This is the previous frame's offset, which is actually what we want
+        // since the mouse position is off by a frame as well. They are both
+        // N-1, so it works out.
+        let bbox = self.selected_plane_bbox();
+
+        // Turn snapping on.
+        self.snap_to_selected = true;
+
+        log::info!(
+                "Selection changed: (selectio, bbox, y_offset) ({:#?}, {:#?}, {:#?})",
+                self.selected,
+                bbox,
+                self.scroll_offset,
+            );
     }
 
     /// Update the uniform buffer if self.visible is true and the menu is
@@ -205,6 +254,7 @@ impl MenuScreen<state::Render> {
                 self.uniform.visibility = 1.0 - inverse;
                 debug_assert!(self.uniform.visibility > 0.0);
             }
+            self.update_animation();
             self.update_uniform(queue);
             self.update_instances(queue);
         } else {
@@ -217,6 +267,7 @@ impl MenuScreen<state::Render> {
                     0,
                     bytemuck::cast_slice(&[self.uniform]),
                 );
+                self.update_animation();
                 self.update_uniform(queue);
                 self.update_instances(queue);
             }
@@ -273,7 +324,7 @@ impl MenuScreen<state::Render> {
             instance.offset_u_v.data[0] = 1.0 / 16.0 * f32::from(i % 16u8);
             instance.offset_u_v.data[1] = 1.0 / 16.0 * f32::from(i / 16u8);
 
-            if i != self.uniform.selected as u8 {
+            if i != self.selected as u8 {
                 instance.color.data[0] *= 0.95;
                 instance.color.data[1] *= 0.95;
                 instance.color.data[2] *= 0.95;
@@ -293,6 +344,54 @@ impl MenuScreen<state::Render> {
         );
     }
 
+    /// Update animation one tick.
+    pub fn update_animation(&mut self) {
+        // Cheapo animation. This snaps the edge length to the closest interval.
+        let closest_edge_length =
+            self.snap_point_intervals.iter().fold(0.0, |closest, len| {
+                if (self.uniform.edge_length - len).abs()
+                    < (self.uniform.edge_length - closest).abs()
+                {
+                    *len
+                } else {
+                    closest
+                }
+            });
+        self.uniform.edge_length =
+            ((self.uniform.edge_length * 15.0) + closest_edge_length) / 16.0;
+        self.n_cols =
+                // 2.0 because it's the width of the window in
+                // normalized device coordinates.
+                (2.0 / self.uniform.edge_length) as u32;
+
+        // This snaps the "camera" to the target tile. This works at all zoom
+        // levels.
+        if self.snap_to_selected {
+            // Ok, so the target position for the "camera" is the edge length
+            // * row of the selected tile.
+            let row = (self.selected / self.n_cols)
+                // This puts the tile closer to the center of the screen and it
+                // works at all zoom levels.
+                .saturating_sub(self.n_cols.ilog2().saturating_sub(1));
+            // So this is the same formula used in bbox::try_layout... It might
+            // be better for that function to return the border.
+            let border =
+                (2.0 % self.uniform.edge_length) / (self.n_cols as f32 + 1.0);
+            let target_offset =
+                (self.uniform.edge_length + border) * row as f32;
+
+            // This is a hacky way of doing animation that will depend on the
+            // display refresh. Each iteration we get closer by a quarter of the
+            // distance. It also sets the y blur to the scroll delta over the
+            // previous frame.
+            let mut distance = self.scroll_offset;
+            self.scroll_offset =
+                ((self.scroll_offset * 3.0) + target_offset) / 4.0;
+            distance -= self.scroll_offset;
+            self.uniform.y_blur = (distance / 2.0).abs();
+        }
+    }
+
     /// Toggle the menu.
     pub fn toggle(&mut self) {
         self.visible = !self.visible;
@@ -303,7 +402,7 @@ impl MenuScreen<state::Render> {
     // TODO(mdegans): Make y center of the screen gravitate towards this plane
     // when scrolling. Otherwise the selected plane can be off screen.
     pub fn selected_plane_offset(&self) -> vec2<f32> {
-        self.instances[self.uniform.selected as usize].offset_x_y
+        self.instances[self.selected as usize].offset_x_y
     }
 
     /// Get the bounds of the selected plane. A [`BBox`] has a handy `contains`n
