@@ -390,7 +390,7 @@ impl<T> App<T> {
                     // and consumes 100% CPU. Ask me how I know :)
                     //
                     // TL;DR: This blocks the event loop until the next event.
-                    self.window_state.window().request_redraw();
+                    self.window_state.window.request_redraw();
 
                     // RedrawRequested should be the next event, so we'll
                     // continue to the next event.

@@ -108,7 +108,7 @@ pub struct Window<T: 'static> {
     /// on the order of initialization. - mdegans
     ///
     /// [rust docs]: https://doc.rust-lang.org/reference/destructors.html
-    window: winit::window::Window,
+    pub(crate) window: winit::window::Window,
 }
 
 impl<T> Window<T> {
@@ -243,11 +243,6 @@ impl<T> Window<T> {
     /// Set the theme.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
-    }
-
-    /// Return an immutable reference to the underlying Window.
-    pub fn window(&self) -> &winit::window::Window {
-        &self.window
     }
 
     /// Handle touch events.

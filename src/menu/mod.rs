@@ -279,16 +279,9 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Called when the selection changes.
     fn on_selection_change(&mut self) {
-        let bbox = self.selected_plane_bbox();
-
         self.center_on_selected = true;
 
-        log::info!(
-                "Selection changed: (selectio, bbox, y_offset) ({:#?}, {:#?}, {:#?})",
-                self.selected_tile,
-                bbox,
-                self.scroll_offset,
-            );
+        log::info!("Selection changed: ({:#?})", self.selected_tile);
     }
 
     pub(crate) fn on_touchpad_magnify(
@@ -513,32 +506,6 @@ impl<T> MenuScreen<state::Render, T> {
     /// Toggle the menu.
     pub fn toggle(&mut self) {
         self.visible = !self.visible;
-    }
-
-    /// Get the positional offset of the selected plane. This may be off by a
-    /// frame if [`update_plane_offsets`] has not yet been called.
-    // TODO(mdegans): Make y center of the screen gravitate towards this plane
-    // when scrolling. Otherwise the selected plane can be off screen.
-    pub fn selected_plane_offset(&self) -> vec2<f32> {
-        self.instances[self.selected_tile as usize].offset_x_y
-    }
-
-    /// Get the bounds of the selected plane. A [`BBox`] has a handy `contains`n
-    /// method that can be used to query whether, say, a cursor position is
-    /// within the bounds of the selected plane.
-    ///
-    /// # Panics
-    /// If the selected plane is out of bounds.
-    pub fn selected_plane_bbox(&self) -> BBox<state::Good, f32, 2> {
-        let min = self.selected_plane_offset();
-        let max = [
-            min[0] + self.uniform.edge_length,
-            min[1] + self.uniform.edge_length,
-        ]
-        .try_into()
-        .unwrap();
-
-        BBox::from_min_max(min, max).unwrap()
     }
 }
 
