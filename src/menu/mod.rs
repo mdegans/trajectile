@@ -1,7 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
-use winit::event::VirtualKeyCode;
+use winit::{
+    dpi::LogicalPosition,
+    event::{DeviceId, MouseScrollDelta, TouchPhase, VirtualKeyCode},
+};
 
 use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 
@@ -286,6 +289,68 @@ impl<T> MenuScreen<state::Render, T> {
                 bbox,
                 self.scroll_offset,
             );
+    }
+
+    pub(crate) fn on_touchpad_magnify(
+        &mut self,
+        _device_id: DeviceId,
+        delta: f64,
+        phase: TouchPhase,
+    ) {
+        log::debug!("Touchpad magnify: {:?}", delta);
+        match phase {
+            TouchPhase::Started => {
+                // we want to turn snapping on, since for the moment, we're
+                // scaling around origin and the number of columns changes
+                // and the y jumps and as a result the "camera" can end up in
+                // the blackness of the void.
+                self.center_on_selected = true;
+            }
+            TouchPhase::Moved => {
+                let old = self.uniform.edge_length;
+                self.uniform.edge_length += delta as f32;
+                self.uniform.edge_length =
+                    self.uniform.edge_length.min(1.0).max(0.25);
+                if old != self.uniform.edge_length {
+                    // This changes the number of columns. It only needs to
+                    // change when the edge length changes (so far) and the edge
+                    // length only changes here (so far). And in render.
+                    self.n_cols =
+                        // 2.0 because it's the width of the window in
+                        // normalized device coordinates.
+                        ((2.0 / self.uniform.edge_length) as u32).try_into().unwrap();
+                    log::info!(
+                        "Touchpad magnify change: Columns: {:?} Edge length; {:?}",
+                        self.n_cols,
+                        self.uniform.edge_length
+                    );
+                }
+            }
+            TouchPhase::Ended => {}
+            TouchPhase::Cancelled => {}
+        }
+    }
+
+    pub(crate) fn on_mouse_wheel(
+        &mut self,
+        delta: MouseScrollDelta,
+        scale_factor: f64,
+        config: &wgpu::SurfaceConfiguration,
+    ) {
+        // We should turn snapping off if the user scrolls.
+        self.center_on_selected = false;
+
+        match delta {
+            MouseScrollDelta::LineDelta(_, down) => {
+                self.scroll_offset -= down / 256.0 * scale_factor as f32;
+            }
+            MouseScrollDelta::PixelDelta(physical_position) => {
+                let pos: LogicalPosition<f32> =
+                    physical_position.to_logical(scale_factor);
+                self.scroll_offset -= (pos.y / config.height as f32) * 2.0;
+            }
+        };
+        self.scroll_offset = self.scroll_offset.max(0.0);
     }
 
     /// Update the menu. This should be called once per frame.

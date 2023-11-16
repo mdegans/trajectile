@@ -365,7 +365,8 @@ impl<T> Window<T> {
                 device_id,
                 delta,
                 phase,
-            } => self.on_touchpad_magnify(device_id, delta, phase),
+                // Touchpad events are only used by the menu.
+            } => self.menu.on_touchpad_magnify(device_id, delta, phase),
             WindowEvent::SmartMagnify { device_id } => {
                 self.on_smart_magify(device_id)
             }
@@ -595,21 +596,9 @@ impl<T> Window<T> {
         log::debug!("Mouse wheel: {delta:?}");
 
         // We should turn snapping off if the user scrolls.
-        self.menu.center_on_selected = false;
+        self.menu
+            .on_mouse_wheel(delta, self.scale_factor, &self.config);
 
-        match delta {
-            MouseScrollDelta::LineDelta(_, down) => {
-                self.menu.scroll_offset -=
-                    down / 256.0 * self.scale_factor as f32;
-            }
-            MouseScrollDelta::PixelDelta(physical_position) => {
-                let pos: LogicalPosition<f32> =
-                    physical_position.to_logical(self.scale_factor);
-                self.menu.scroll_offset -=
-                    (pos.y / self.config.height as f32) * 2.0;
-            }
-        };
-        self.menu.scroll_offset = self.menu.scroll_offset.max(0.0);
         log::debug!("Scroll offset: {:?}", self.menu.scroll_offset)
     }
 
@@ -676,46 +665,6 @@ impl<T> Window<T> {
                     hash_map::Entry::Vacant(_) => {}
                 }
             }
-        }
-    }
-
-    fn on_touchpad_magnify(
-        &mut self,
-        _device_id: DeviceId,
-        delta: f64,
-        phase: TouchPhase,
-    ) {
-        log::debug!("Touchpad magnify: {:?}", delta);
-        match phase {
-            TouchPhase::Started => {
-                // we want to turn snapping on, since for the moment, we're
-                // scaling around origin and the number of columns changes
-                // and the y jumps and as a result the "camera" can end up in
-                // the blackness of the void.
-                self.menu.center_on_selected = true;
-            }
-            TouchPhase::Moved => {
-                let old = self.menu.uniform.edge_length;
-                self.menu.uniform.edge_length += delta as f32;
-                self.menu.uniform.edge_length =
-                    self.menu.uniform.edge_length.min(1.0).max(0.25);
-                if old != self.menu.uniform.edge_length {
-                    // This changes the number of columns. It only needs to
-                    // change when the edge length changes (so far) and the edge
-                    // length only changes here (so far). And in render.
-                    self.menu.n_cols =
-                        // 2.0 because it's the width of the window in
-                        // normalized device coordinates.
-                        ((2.0 / self.menu.uniform.edge_length) as u32).try_into().unwrap();
-                    log::info!(
-                        "Touchpad magnify change: Columns: {:?} Edge length; {:?}",
-                        self.menu.n_cols,
-                        self.menu.uniform.edge_length
-                    );
-                }
-            }
-            TouchPhase::Ended => {}
-            TouchPhase::Cancelled => {}
         }
     }
 
