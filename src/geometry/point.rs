@@ -14,7 +14,7 @@ pub type vec4<T> = Point<state::Good, T, 4>;
 
 /// A simple [`Point`] type. It wraps an array and provides methods like
 /// pairwise distance and dot product.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Hash, Eq)]
 #[repr(transparent)]
 pub struct Point<S, T, const ND: usize> {
     pub data: [T; ND],

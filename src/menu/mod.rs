@@ -1,4 +1,5 @@
 use bytemuck::{Pod, Zeroable};
+use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::{
@@ -6,14 +7,17 @@ use winit::{
     event::{DeviceId, MouseScrollDelta, TouchPhase, VirtualKeyCode},
 };
 
-use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU16, path::PathBuf};
 
 pub mod tile;
 pub use tile::Tile;
 
 use crate::{
     geometry::{point::vec2, BBox},
-    model::{texture::atlas::SubTexture, vertex::Instance},
+    model::{
+        texture::atlas::{self, SubTexture, SubTextureID},
+        vertex::Instance,
+    },
     object::state::{self},
 };
 
@@ -55,7 +59,7 @@ impl Default for Menu {
 
 /// A [`Menu`] is a collection of [`Tile`]s, some of which may be sub[`Menu`]s.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Debug, PartialEq, PartialOrd)]
+#[derive(Debug, PartialEq)]
 pub struct Menu {
     /// The title of the menu.
     pub title: Cow<'static, str>,
@@ -144,6 +148,9 @@ impl MenuUniform {
     }
 }
 
+pub(crate) struct Uri(String);
+
+#[derive(Debug)]
 pub struct MenuScreen<S, T: 'static> {
     /// Current number of columns.
     pub(crate) n_cols: u8,
@@ -154,7 +161,19 @@ pub struct MenuScreen<S, T: 'static> {
     pub(crate) visible: bool,
     pub(crate) instances: [crate::model::vertex::Instance; 256],
     pub(crate) highlight: [f32; 256],
-    pub(crate) subtextures: BTreeMap<u16, SubTexture<T>>,
+    /// Map of [`SubTextureID::index`] to [`SubTexture`]. If the entry for a
+    /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
+    /// mapped to a [`SubTexture`].
+    id_to_subtexture: [Option<SubTexture<T>>; 256],
+    /// Map of [`SubTextureID::index`] to [`Tile`] index. If the entry for a
+    /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
+    /// mapped to a [`Tile`].
+    // None should never happen in most codepaths except when the app is
+    // initializing. It should be impossible to get a None in the middle of
+    // running the app. 0 is reserved for the background tile so setting it here
+    // would be a logic error anyway.
+    id_to_tile: [Option<core::num::NonZeroU16>; 256],
+    pub(crate) tile_to_subtexture_id: BTreeMap<u16, SubTextureID>,
     pub(crate) instance_buffer: wgpu::Buffer,
     pub(crate) selected_tile: u16,
     pub(crate) center_on_selected: bool,
@@ -163,13 +182,17 @@ pub struct MenuScreen<S, T: 'static> {
     /// between [`SCALE_SNAP_POINTS`].
     snap_point_intervals: Vec<f32>,
     pub(crate) proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
+    pub(crate) load_queue: std::sync::mpsc::Sender<Option<(u16, Uri)>>,
+    pub(crate) load_thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) atlas: atlas::Atlas<T>,
     state: std::marker::PhantomData<S>,
 }
 
-impl<T> MenuScreen<state::Inexistent, T> {
+impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
     pub fn new(
         menu: Menu,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
     ) -> MenuScreen<state::Render, T> {
         let uniform = MenuUniform::DEFAULT;
@@ -196,6 +219,42 @@ impl<T> MenuScreen<state::Inexistent, T> {
             .map(|win| (win[0] + win[1]) / 2.0)
             .collect();
 
+        let (load_queue, from_main_thread) =
+            std::sync::mpsc::channel::<Option<(u16, Uri)>>();
+        let to_event_loop = proxy.clone();
+
+        let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
+
+        let load_thread = std::thread::spawn(move || {
+            // Sending `None`` into `load_queue` signals the thread to exit.
+            while let Ok(Some((tile_index, uri))) = from_main_thread.recv() {
+                log::info!("Loading: {:?}", uri.0);
+                // TODO: proper image loading. This is not a permanant
+                // substitute for proper uri parsing.
+                if uri.0.to_lowercase().starts_with("file://") {
+                    let filename = uri.0.trim_start_matches("file://");
+                    let path_buf = PathBuf::from(filename);
+                    let image = match image::open(path_buf) {
+                        Ok(image) => image,
+                        Err(e) => {
+                            log::error!("Error loading image: {:?}", e);
+                            continue;
+                        }
+                    };
+                    to_event_loop
+                        .send_event(crate::app::Event::ImageLoaded {
+                            index: tile_index,
+                            image,
+                            label: uri.0.into(),
+                        })
+                        .ok();
+                } else {
+                    log::warn!("Unsupported URI: {:?}", uri.0)
+                }
+            }
+            log::debug!("Load thread end.")
+        });
+
         MenuScreen {
             scroll_offset: 0.0,
             menu,
@@ -205,12 +264,17 @@ impl<T> MenuScreen<state::Inexistent, T> {
             instances,
             selected_tile: 0,
             proxy,
+            load_queue,
+            load_thread: Some(load_thread),
+            id_to_subtexture: std::array::from_fn(|_| None),
+            id_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
-            subtextures: BTreeMap::new(),
+            tile_to_subtexture_id: BTreeMap::new(),
             center_on_selected: true,
             snap_point_intervals,
             instance_buffer,
             visible: true,
+            atlas,
             state: std::marker::PhantomData::<state::Render>,
         }
     }
@@ -282,6 +346,73 @@ impl<T> MenuScreen<state::Render, T> {
         self.center_on_selected = true;
 
         log::info!("Selection changed: ({:#?})", self.selected_tile);
+    }
+
+    pub(crate) fn on_image_loaded(
+        &mut self,
+        index: u16,
+        image: image::DynamicImage,
+        label: Cow<'static, str>,
+    ) {
+        let err_label = label.clone();
+        if let Ok(subtexture_id) = self.atlas.put_image(image, Some(label)) {
+            if let Some(old_id) =
+                self.tile_to_subtexture_id.insert(index, subtexture_id)
+            {
+                // This should not be possible because we remove the old id
+                // before adding the new one.
+                panic!(
+                    "Tile {} is already assigned a subtexture: {:?}",
+                    &err_label, old_id
+                );
+            }
+
+            // Update the mapping from SubTextureID to Tile index.
+            self.id_to_tile[subtexture_id.index() as usize] =
+                NonZeroU16::new(index);
+        } else {
+            log::error!("Not enough space in atlas for image: {err_label}");
+        }
+    }
+
+    pub(crate) fn on_sub_texture_ready(
+        &mut self,
+        subtexture: SubTexture<T>,
+        image: DynamicImage,
+    ) {
+        // Index of the subtexture from 0 to 255.
+        let i = subtexture.id.index() as usize;
+        if let Some(old) = self.id_to_subtexture[i].replace(subtexture) {
+            // This should not be possible because the atlas ensure that the
+            // subtexture's ids are unique (although the id itself is copy).
+            panic!("subtexture already mapped: {:?}", old.id)
+        }
+        // Index of the associated tile from 1 to 65535.
+        let i = self.id_to_tile[i].unwrap().get() as usize;
+        // TODO: This might be better off in the menu code, like much of
+        // the events here. The menu also might be better off living in
+        // the app state.
+        self.menu
+            .children
+            .get_mut(i)
+            .map(|tile| tile.set_image(image));
+    }
+
+    pub(crate) fn on_exit(&mut self) {
+        // The image loading thread needs to be joined before we exit and
+        // before the atlas is dropped.
+
+        self.load_queue.send(None).ok();
+        self.load_thread.take().map(|thread| thread.join().ok());
+
+        // All Subtextures must return to the Atlas before we exit
+        // (or else we'll panic). We need to call this directly because
+        // we will not get another iteration of the event loop.
+        for entry in &mut self.id_to_subtexture {
+            if let Some(sub_texture) = entry.take() {
+                self.atlas.free(sub_texture)
+            }
+        }
     }
 
     pub(crate) fn on_touchpad_magnify(
@@ -412,10 +543,11 @@ impl<T> MenuScreen<state::Render, T> {
             instance.offset_x_y.data[1] = (offset_x_y[1] + self.scroll_offset)
                 * self.uniform.aspect_ratio;
 
-            if let Some(subtexture) = self.subtextures.get(&(i as u16 + start))
+            if let Some(id) =
+                self.tile_to_subtexture_id.get(&(i as u16 + start))
             {
                 // Tile has associated texture. Set the UV offset.
-                instance.offset_u_v = subtexture.uv().min;
+                instance.offset_u_v = id.uv().min;
             } else {
                 // Tile has no associated texture. Set the UV offset to zero.
                 instance.offset_u_v = vec2::zeroed();

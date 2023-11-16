@@ -16,8 +16,8 @@ const FLICK_MIN_VELOCITY: f64 = 100000.0;
 /// Detect a click, flick, or drag and drop from a stroke. This always returns
 /// an [`AppEvent`].
 pub(crate) fn detect_click_flick_drag_drop<T>(
-    device_id: &DeviceId,
-    stroke: &Vec<(Instant, Touch)>,
+    device_id: DeviceId,
+    stroke: Vec<(Instant, Touch)>,
 ) -> app::Event<T> {
     log::info!("Stroke with {} elements detected.", stroke.len());
 

@@ -1,6 +1,5 @@
-use std::time::Instant;
+use std::{borrow::Cow, num::NonZeroU16, time::Instant};
 
-use serde::{Deserialize, Serialize};
 use winit::{
     dpi::PhysicalPosition,
     event::Touch,
@@ -10,8 +9,7 @@ use winit::{
 
 use crate::{
     input::detect_click_flick_drag_drop,
-    menu::Menu,
-    model::texture::atlas::{self},
+    model::texture::atlas::{self, SubTexture, SubTextureID},
     window::Window,
 };
 
@@ -60,6 +58,15 @@ pub enum Event<T: 'static> {
         /// The PhysicalPosition of the drag end. An object at this position
         /// should be dropped.
         to: PhysicalPosition<f64>,
+    },
+    /// An [`image::Image`] has been loaded for a tile id as u16.
+    ImageLoaded {
+        /// The tile index that requested the image.
+        index: u16,
+        /// The [`image::DynamicImage`] that was loaded.
+        image: image::DynamicImage,
+        /// The label for the image. This is used for debugging.
+        label: Cow<'static, str>,
     },
     /// An [`atlas::SubTexture`] has been freed. It may be reused or sent to the
     /// [`atlas::Atlas`] for reuse. A SubTexture may not be dropped or it will
@@ -129,18 +136,10 @@ struct AppState<T: 'static> {
 }
 
 /// Persistent state of the app. We want to load and save config, menu, etc.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 struct PersistentAppState {
-    /// Main Menu.
-    menu: Menu,
-}
-
-impl Default for PersistentAppState {
-    fn default() -> Self {
-        Self {
-            menu: Menu::new_main(),
-        }
-    }
+    // /// Main Menu.
+    // menu: Option<MenuScreen<state::Good, T>>,
 }
 
 /// Ephermal state of the app.
@@ -186,17 +185,21 @@ impl<T> AppState<T> {
                     }
                 }
             }
+            Event::ImageLoaded {
+                index,
+                image,
+                label,
+            } => {
+                window.menu.on_image_loaded(index, image, label);
+            }
             Event::SubTextureReleased { .. }
             | Event::SubTextureWrite { .. } => {
-                window.atlas.handle_event(&window.queue, app_event);
+                window.menu.atlas.handle_event(&window.queue, app_event);
             }
             Event::SubTextureReady { sub_texture, image } => {
-                todo!("Handle SubTextureReady");
+                window.menu.on_sub_texture_ready(sub_texture, image);
             }
-            Event::Stroke {
-                ref device_id,
-                ref stroke,
-            } => {
+            Event::Stroke { device_id, stroke } => {
                 // This can never infinite loop because this function call can
                 // never ever return a Stroke event variant. It saves a trip
                 // through the event loop, which could introduce latency to our
@@ -242,13 +245,15 @@ impl<T> AppState<T> {
             #[cfg(not(target_arch = "wasm32"))]
             #[cfg(feature = "command")]
             Event::LaunchCommand { exe, args } => {
-                log::info!("LaunchCommand event for exe: {:?}", exe);
+                log::info!("LaunchCommand event for exe: {:?} {:?}", exe, args);
             }
             Event::Exit => {
                 log::debug!("Exit event");
 
+                window.menu.on_exit();
+
                 // TODO: The user should handle this event. User wants to exit.
-                // Save the app state.
+                // TODO: Save the app state.
 
                 return ControlFlow::Exit;
             }
@@ -285,7 +290,10 @@ impl<T> App<T> {
     /// entrypoint that works on web.
     pub async fn from_window(
         window: winit::window::Window,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        T: Send,
+    {
         let event_loop =
             EventLoopBuilder::<Event<T>>::with_user_event().build();
 
@@ -321,7 +329,7 @@ impl<T> App<T> {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             state: AppState {
-                persistent: PersistentAppState::default(),
+                persistent: PersistentAppState {},
                 ephemeral: EphemeralAppState {
                     proxy: event_loop.create_proxy(),
                     user_event_handlers: Vec::new(),

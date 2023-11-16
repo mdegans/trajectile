@@ -44,7 +44,9 @@ impl Write for Initial {}
 
 /// An object in the [`Good`] state is [`Read`] only. It may or may not
 /// transition back to the [`Initial`], mutable, state.
-#[derive(Debug, Pod, Zeroable, Copy, Clone, PartialEq, PartialOrd, Hash)]
+#[derive(
+    Debug, Pod, Zeroable, Copy, Clone, PartialEq, PartialOrd, Hash, Eq,
+)]
 #[repr(C)]
 pub struct Good;
 impl State for Good {}

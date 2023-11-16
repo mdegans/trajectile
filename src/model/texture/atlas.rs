@@ -80,6 +80,11 @@ impl<T> SubTexture<T> {
         self.id
     }
 
+    /// Get a unique index for this subtexture between 0 and 255.
+    pub fn index(&self) -> u8 {
+        self.id.index()
+    }
+
     /// Replace the contents of the [`SubTexture`] with the given image. This
     /// returns immediately with the [`SubTextureID`] of the [`SubTexture`]. The
     /// types of the [`DynamicImage`] and the [`SubTexture`] must match. The
@@ -193,7 +198,7 @@ impl<T> Drop for SubTexture<T> {
 /// [`Good`]: crate::object::state::Good
 /// [`State`]: crate::object::state::State
 /// [`from_bbox`]: crate::model::texture::atlas::SubTextureID::from_bbox
-#[derive(PartialEq, PartialOrd, Hash, Debug, Clone, Copy)]
+#[derive(PartialEq, PartialOrd, Hash, Debug, Clone, Copy, Eq)]
 #[repr(C)]
 pub struct SubTextureID {
     /// Identifier for the [`Atlas`] that created the [`SubTexture`].
@@ -245,7 +250,7 @@ impl SubTextureID {
     }
 
     /// Get the UV coordinates used by the [`SubTexture`].
-    fn uv(&self) -> BBox<state::Good, f32, 2> {
+    pub(crate) fn uv(&self) -> BBox<state::Good, f32, 2> {
         let min = Point::try_from([
             self.coords.min[0] as f32 / TEX_SUBDIVS as f32,
             self.coords.min[1] as f32 / TEX_SUBDIVS as f32,
@@ -316,6 +321,7 @@ pub(crate) enum Slot {
 /// will be leaked silently.
 ///
 /// [`handle_event`]: crate::model::texture::atlas::Atlas::handle_event
+#[derive(Debug)]
 pub struct Atlas<T: 'static> {
     /// 4096x4096 [`Texture`]. This is enough for 16x16 256x256 pixel tiles.
     /// This is public for convenience, but it should not be modified directly

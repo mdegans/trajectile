@@ -23,7 +23,7 @@ use super::point::vec2;
 // is that we can't have zero-sized BBoxes. Either we have to remove the
 // invariant or rethink how we provide a slice of BBoxes to the GPU. Ideally
 // we would want Zeroable for the initial state, but that's not possible.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, PartialOrd, Eq)]
 #[repr(C)]
 pub struct BBox<S, T, const ND: usize>
 where

@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{marker::PhantomData, num::NonZeroU8};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,7 @@ use crate::{
         point::{vec2, vec4},
         BBox,
     },
+    model::texture::atlas::SubTextureID,
     object::state,
 };
 
@@ -58,7 +59,7 @@ impl<'de> Deserialize<'de> for Bounds {
 
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-#[derive(Default, Debug, PartialEq, PartialOrd)]
+#[derive(Default, Debug, PartialEq, derive_more::IsVariant)]
 pub enum Tile {
     /// Will fire an exit event [`on_activate`].
     ///
@@ -67,6 +68,14 @@ pub enum Tile {
     Exit,
     /// A [`Spacer`] is empty space.
     Spacer { bounds: Bounds },
+    /// Image tile. Takes up one tile.
+    Image {
+        /// URI to the image. On native, this may be a `file://` URI.
+        uri: String,
+        /// Loaded image on CPU.
+        #[cfg_attr(feature = "serde", serde(skip))]
+        image: Option<image::DynamicImage>,
+    },
     /// Launch an executable. Not available on web.
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg(feature = "command")]
@@ -128,6 +137,17 @@ impl Tile {
                         args: args.clone(),
                     })
                     .ok();
+            }
+            _ => {}
+        }
+    }
+
+    /// Set the [`image::DynamicImage`] on the [`Tile::Image`]. If the tile is
+    /// not an [`Tile::Image`], this does nothing and the image is dropped.
+    pub fn set_image(&mut self, img: image::DynamicImage) {
+        match self {
+            Tile::Image { image, .. } => {
+                *image = Some(img);
             }
             _ => {}
         }

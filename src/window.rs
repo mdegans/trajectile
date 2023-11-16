@@ -20,7 +20,6 @@ use crate::{
     model::{
         material::{Material, TileMaterial},
         mesh::{self, HasIndexFormat},
-        texture::atlas,
         vertex::{HasVertexBufferLayout, Instance, Vertex},
         GpuModel, HasMaterials,
     },
@@ -80,8 +79,6 @@ pub struct Window<T: 'static> {
     window_uniform_buffer: wgpu::Buffer,
     /// Window bind group.
     window_bind_group: wgpu::BindGroup,
-    /// Menu screen.
-    menu: MenuScreen<state::Render, T>,
     /// A mapping of device IDs to strokes for each button. This is used for
     /// detecting [`AppEvent::Click`] and [`AppEvent::Flick`].
     strokes: HashMap<DeviceId, Vec<(Instant, Touch)>>,
@@ -91,8 +88,9 @@ pub struct Window<T: 'static> {
     render_pipeline: wgpu::RenderPipeline,
     /// The 2D renderer.
     pub(crate) proxy: EventLoopProxy<crate::app::Event<T>>,
+    /// Menu screen.
+    pub(crate) menu: MenuScreen<state::Render, T>,
     /// Texture Atlas
-    pub(crate) atlas: atlas::Atlas<T>,
     /// !!! must be last !!!
     ///
     /// Per `wgpu` docs and [rust docs], which I trust.
@@ -111,11 +109,14 @@ pub struct Window<T: 'static> {
     pub(crate) window: winit::window::Window,
 }
 
-impl<T> Window<T> {
+impl<T: 'static> Window<T> {
     pub async fn new(
         window: winit::window::Window,
         proxy: EventLoopProxy<crate::app::Event<T>>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        T: Send,
+    {
         let size = window.inner_size();
 
         // The instance is a handle to our GPU
@@ -190,7 +191,9 @@ impl<T> Window<T> {
                 usage: wgpu::BufferUsages::UNIFORM
                     | wgpu::BufferUsages::COPY_DST,
             });
-        let menu = MenuScreen::new(Menu::new_main(), &device, proxy.clone());
+
+        let menu =
+            MenuScreen::new(Menu::new_main(), &device, &queue, proxy.clone());
 
         let window_bind_group =
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -207,8 +210,6 @@ impl<T> Window<T> {
                 ],
                 label: Some("window_bind_group"),
             });
-
-        let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
 
         Ok(Self {
             last_window_event: Instant::now(),
@@ -228,9 +229,8 @@ impl<T> Window<T> {
             occluded: false,
             has_focus: false,
             window_uniform_buffer,
+            gpu_plane: plane.to_gpu(&device, &menu.atlas.texture).unwrap(),
             menu,
-            gpu_plane: plane.to_gpu(&device, &atlas.texture).unwrap(),
-            atlas,
             queue,
             device,
             render_pipeline,
