@@ -1,7 +1,6 @@
 use std::ops::Sub;
 
 use bytemuck::{Pod, Zeroable};
-use glyphon::cosmic_text::rustybuzz::script::NYIAKENG_PUACHUE_HMONG;
 use num::{Float, NumCast};
 
 use crate::{
@@ -364,16 +363,22 @@ where
 }
 
 #[cfg(feature = "serde")]
-impl<T, const ND: usize> serde::Serialize for BBox<state::Good, T, ND>
-where
-    T: serde::Serialize + Pod + Zeroable,
-    [T; ND]: serde::Serialize + Pod + Zeroable,
-{
+impl serde::Serialize for BBox<state::Good, u8, 2> {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         (self.min, self.max).serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for BBox<state::Good, u8, 2> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let (min, max) = serde::Deserialize::deserialize(deserializer)?;
+        Ok(BBox::from_min_max(min, max).map_err(serde::de::Error::custom)?)
     }
 }
 

@@ -82,6 +82,19 @@ pub enum Event<T: 'static> {
         /// [`atlas::SubTexture`].
         image: image::DynamicImage,
     },
+    LoadRom {
+        /// The path to the ROM.
+        path: std::path::PathBuf,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "command")]
+    /// Launch a command.
+    LaunchCommand {
+        /// The command to execute.
+        exe: std::path::PathBuf,
+        /// The arguments to pass to the command.
+        args: Vec<std::path::PathBuf>,
+    },
     /// An [`Asset`] has been loaded
     // TODO:
     // AssetLoaded {
@@ -222,6 +235,14 @@ impl<T> AppState<T> {
                 to,
             } => {
                 log::info!("DragDrop event from {from:?} to {to:?}.");
+            }
+            Event::LoadRom { path } => {
+                log::info!("LoadRom event for path: {:?}", path);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "command")]
+            Event::LaunchCommand { exe, args } => {
+                log::info!("LaunchCommand event for exe: {:?}", exe);
             }
             Event::Exit => {
                 log::debug!("Exit event");

@@ -190,7 +190,7 @@ impl<T> Window<T> {
                 usage: wgpu::BufferUsages::UNIFORM
                     | wgpu::BufferUsages::COPY_DST,
             });
-        let menu = MenuScreen::new(Menu::new_main(), &device);
+        let menu = MenuScreen::new(Menu::new_main(), &device, proxy.clone());
 
         let window_bind_group =
             device.create_bind_group(&wgpu::BindGroupDescriptor {

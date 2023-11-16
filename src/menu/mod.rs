@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use serde::{de, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::event::VirtualKeyCode;
 
@@ -13,6 +13,8 @@ use crate::{
     model::{texture::atlas::SubTexture, vertex::Instance},
     object::state::{self},
 };
+
+use self::tile::Bounds;
 
 /// These are the snap points for tile edge length. The edge length will
 /// gravitate away from these values towards the interval of these values.
@@ -91,9 +93,10 @@ impl Menu {
         self
     }
 
-    /// Add a spacer to the menu.
-    pub fn add_spacer(mut self) -> Self {
-        self.children.push(Tile::Spacer);
+    /// Add a spacer to the menu with [`Bounds`] measured in tiles in the X and
+    /// Y directions.
+    pub fn add_spacer(mut self, bounds: Bounds) -> Self {
+        self.children.push(Tile::Spacer { bounds });
         self
     }
 
@@ -150,12 +153,13 @@ pub struct MenuScreen<S, T: 'static> {
     pub(crate) highlight: [f32; 256],
     pub(crate) subtextures: BTreeMap<u16, SubTexture<T>>,
     pub(crate) instance_buffer: wgpu::Buffer,
-    pub(crate) selected: u16,
+    pub(crate) selected_tile: u16,
     pub(crate) center_on_selected: bool,
     /// The snap points for the current edge length (tile size). This is used to
     /// snap the edge length to the closest snap point. They are the intervals
     /// between [`SCALE_SNAP_POINTS`].
     snap_point_intervals: Vec<f32>,
+    pub(crate) proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
     state: std::marker::PhantomData<S>,
 }
 
@@ -163,6 +167,7 @@ impl<T> MenuScreen<state::Inexistent, T> {
     pub fn new(
         menu: Menu,
         device: &wgpu::Device,
+        proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
     ) -> MenuScreen<state::Render, T> {
         let uniform = MenuUniform::DEFAULT;
         let uniform_buffer =
@@ -195,7 +200,8 @@ impl<T> MenuScreen<state::Inexistent, T> {
             uniform,
             uniform_buffer,
             instances,
-            selected: 0,
+            selected_tile: 0,
+            proxy,
             highlight: [0.0; 256],
             subtextures: BTreeMap::new(),
             center_on_selected: true,
@@ -209,7 +215,10 @@ impl<T> MenuScreen<state::Inexistent, T> {
 
 impl<T> MenuScreen<state::Render, T> {
     /// Handle keyboard input.
-    pub fn navigate(&mut self, code: VirtualKeyCode) {
+    pub fn navigate(&mut self, code: VirtualKeyCode)
+    where
+        T: 'static,
+    {
         if matches!(code, VirtualKeyCode::Escape) {
             self.toggle();
             return;
@@ -219,44 +228,48 @@ impl<T> MenuScreen<state::Render, T> {
             return;
         }
 
-        let old = self.selected;
+        let old = self.selected_tile;
         match code {
             VirtualKeyCode::Up => {
-                if self.n_cols as u16 > self.selected {
+                if self.n_cols as u16 > self.selected_tile {
                     // Wrap around to last
-                    self.selected =
+                    self.selected_tile =
                         (self.menu.children.len().saturating_sub(1)) as u16;
                 } else {
-                    self.selected -= self.n_cols as u16;
+                    self.selected_tile -= self.n_cols as u16;
                 }
             }
             VirtualKeyCode::Down => {
-                if self.selected + self.n_cols as u16
+                if self.selected_tile + self.n_cols as u16
                     >= self.menu.children.len() as u16
                 {
                     // Wrap around to first
-                    self.selected = 0;
+                    self.selected_tile = 0;
                 } else {
-                    self.selected += self.n_cols as u16;
+                    self.selected_tile += self.n_cols as u16;
                 }
             }
             VirtualKeyCode::Left => {
-                if self.selected != 0 {
-                    self.selected -= 1;
+                if self.selected_tile != 0 {
+                    self.selected_tile -= 1;
                 } else {
                     // Wrap around
-                    self.selected = self.menu.children.len() as u16 - 1;
+                    self.selected_tile = self.menu.children.len() as u16 - 1;
                 }
             }
             VirtualKeyCode::Right => {
-                self.selected = self.selected + 1;
+                self.selected_tile = self.selected_tile + 1;
+            }
+            VirtualKeyCode::Return => {
+                self.menu.children[self.selected_tile as usize]
+                    .on_activate(self.proxy.clone());
             }
             _ => {}
         };
 
-        self.selected %= self.menu.children.len() as u16;
+        self.selected_tile %= self.menu.children.len() as u16;
 
-        if old != self.selected {
+        if old != self.selected_tile {
             self.on_selection_change();
         }
     }
@@ -269,7 +282,7 @@ impl<T> MenuScreen<state::Render, T> {
 
         log::info!(
                 "Selection changed: (selectio, bbox, y_offset) ({:#?}, {:#?}, {:#?})",
-                self.selected,
+                self.selected_tile,
                 bbox,
                 self.scroll_offset,
             );
@@ -319,19 +332,21 @@ impl<T> MenuScreen<state::Render, T> {
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
         // The start of the visible grid is the current tile minus 127 tiles.
-        let start = self.selected.saturating_sub(127);
+        let start = self.selected_tile.saturating_sub(127);
         let mut end = start;
 
         // Infinite grid iterator starting at the start.
-        let offset_x_y = WINDOW_BOUNDS
+        let offsets = WINDOW_BOUNDS
             .grid(self.uniform.edge_length, start.try_into().unwrap())
             .map(|bbx| bbx.min);
 
         // Tiles, starting at start.
         let tiles = self.menu.children[start as usize..].iter();
 
-        for (i, ((offset_x_y, tile), instance)) in (0..u8::MAX)
-            .zip(offset_x_y.zip(tiles).zip(self.instances.iter_mut()))
+        // We slide a window of 256 tiles over the grid layout by ofsetting the
+
+        for (i, ((offset_x_y, tile), instance)) in
+            (0..u8::MAX).zip(offsets.zip(tiles).zip(self.instances.iter_mut()))
         {
             end = (i as u16).wrapping_add(start);
 
@@ -354,7 +369,7 @@ impl<T> MenuScreen<state::Render, T> {
             let highlight = &mut self.highlight[i as usize];
 
             // Set the highlight of the tile.
-            if self.selected != (i as u16 + start) {
+            if self.selected_tile != (i as u16 + start) {
                 // Not selected, fade out.
                 *highlight *= 0.9;
             } else {
@@ -405,7 +420,7 @@ impl<T> MenuScreen<state::Render, T> {
         if self.center_on_selected {
             // Ok, so the target position for the "camera" is the edge length
             // * row of the selected tile.
-            let row = (self.selected / self.n_cols as u16)
+            let row = (self.selected_tile / self.n_cols as u16)
                 // This puts the tile closer to the center of the screen and it
                 // works at all zoom levels.
                 .saturating_sub(
@@ -440,7 +455,7 @@ impl<T> MenuScreen<state::Render, T> {
     // TODO(mdegans): Make y center of the screen gravitate towards this plane
     // when scrolling. Otherwise the selected plane can be off screen.
     pub fn selected_plane_offset(&self) -> vec2<f32> {
-        self.instances[self.selected as usize].offset_x_y
+        self.instances[self.selected_tile as usize].offset_x_y
     }
 
     /// Get the bounds of the selected plane. A [`BBox`] has a handy `contains`n
@@ -471,10 +486,10 @@ mod tests {
         let menu = Menu::new("Test Menu")
             .add_menu(
                 Menu::new("Submenu 1")
-                    .add_spacer()
+                    .add_spacer(Bounds::default())
                     .add_menu(Menu::new("Submenu 2")),
             )
-            .add_spacer()
+            .add_spacer(Bounds::default())
             .add_command(
                 "Test Command",
                 "test.png",

@@ -337,35 +337,6 @@ where
 {
 }
 
-// Serialize and Deserialize are available for points in the Good state.
-#[cfg(feature = "serde")]
-impl<T, const ND: usize> serde::Serialize for Point<state::Good, T, ND>
-where
-    T: serde::Serialize + Pod + Zeroable,
-    [T; ND]: Pod + Zeroable,
-{
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        self.data.serialize(serializer)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de, const ND: usize> serde::Deserialize<'de>
-    for Point<state::Good, f32, ND>
-where
-    [f32; ND]: serde::Deserialize<'de> + Pod + Zeroable,
-{
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Self, D::Error> {
-        let data: [f32; ND] = serde::Deserialize::deserialize(deserializer)?;
-        Ok(Point::try_from(data).map_err(serde::de::Error::custom)?)
-    }
-}
-
 impl From<[u8; 2]> for vec2<u8> {
     fn from(data: [u8; 2]) -> Self {
         Self {
@@ -381,6 +352,104 @@ impl From<[u8; 4]> for vec4<u8> {
             data,
             state: std::marker::PhantomData,
         }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for vec4<f32>
+where
+    [f32; 4]: serde::Serialize + Pod + Zeroable,
+{
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for vec2<f32>
+where
+    [f32; 2]: serde::Serialize + Pod + Zeroable,
+{
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for vec4<u8>
+where
+    [u8; 4]: serde::Serialize + Pod + Zeroable,
+{
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for vec2<u8> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.data.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for vec4<f32>
+where
+    [f32; 4]: serde::Deserialize<'de> + Pod + Zeroable,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let data: [f32; 4] = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Point::try_from(data).map_err(serde::de::Error::custom)?)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for vec2<f32>
+where
+    [f32; 2]: serde::Deserialize<'de> + Pod + Zeroable,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let data: [f32; 2] = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Point::try_from(data).map_err(serde::de::Error::custom)?)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for vec4<u8>
+where
+    [u8; 4]: serde::Deserialize<'de> + Pod + Zeroable,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let data: [u8; 4] = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Point::try_from(data).map_err(serde::de::Error::custom)?)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for vec2<u8> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let data: [u8; 2] = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self::from(data))
     }
 }
 

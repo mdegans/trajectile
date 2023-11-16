@@ -2,25 +2,71 @@ use std::marker::PhantomData;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
+use winit::event_loop::EventLoopProxy;
 
-use crate::geometry::point::vec4;
+use crate::{
+    geometry::{
+        point::{vec2, vec4},
+        BBox,
+    },
+    object::state,
+};
 
 use super::{Menu, PathBuf};
+
+/// `Bounds` in [`Tile`]s in the X and Y directions.
+#[derive(Debug, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct Bounds(BBox<state::Good, u8, 2>);
+impl Default for Bounds {
+    fn default() -> Self {
+        Self(BBox {
+            min: vec2 {
+                data: [0, 0],
+                state: PhantomData,
+            },
+            max: vec2 {
+                data: [1, 1],
+                state: PhantomData,
+            },
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("maximum `bounds` of a `spacer` is 8x8")]
+struct OutOfBounds;
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for Bounds {
+    fn deserialize<D>(deserializer: D) -> Result<Bounds, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let (min, max) = <(vec2<u8>, vec2<u8>)>::deserialize(deserializer)?;
+        for (_, max) in min.iter().zip(max.iter()) {
+            // min < max is already checked by BBox::from_min_max
+            if max > &8 {
+                return Err(serde::de::Error::custom(OutOfBounds));
+            }
+        }
+        Ok(Self(
+            BBox::from_min_max(min, max).map_err(serde::de::Error::custom)?,
+        ))
+    }
+}
 
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Default, Debug, PartialEq, PartialOrd)]
 pub enum Tile {
-    /// Empty menu item. Takes up one tile.
+    /// Will fire an exit event [`on_activate`].
+    ///
+    /// [`on_activate`]: Tile::on_activate
     #[default]
-    Spacer,
-    /// Rom tile.
-    Rom {
-        /// The title of the menu item.
-        title: String,
-        /// The path to the rom.
-        rom: PathBuf,
-    },
+    Exit,
+    /// A [`Spacer`] is empty space.
+    Spacer { bounds: Bounds },
     /// Launch an executable. Not available on web.
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg(feature = "command")]
@@ -49,13 +95,41 @@ pub enum Tile {
 }
 
 impl Tile {
-    pub fn color(&self) -> vec4<f32> {
+    pub const fn color(&self) -> vec4<f32> {
         match self {
             Tile::Color { color } => *color,
+            Tile::Exit => vec4 {
+                data: [1.0, 1.0, 1.0, 1.0],
+                state: PhantomData,
+            },
             _ => vec4 {
                 data: [0.0, 0.0, 0.0, 1.0],
                 state: PhantomData,
             },
+        }
+    }
+
+    /// Fires an event when the tile is activated (by clicking or tapping or
+    /// whatever)
+    pub fn on_activate<T>(&self, proxy: EventLoopProxy<crate::app::Event<T>>)
+    where
+        T: 'static,
+    {
+        match self {
+            Tile::Exit => {
+                proxy.send_event(crate::app::Event::Exit).ok();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "command")]
+            Tile::Command { exe, args, .. } => {
+                proxy
+                    .send_event(crate::app::Event::LaunchCommand {
+                        exe: exe.clone(),
+                        args: args.clone(),
+                    })
+                    .ok();
+            }
+            _ => {}
         }
     }
 }
