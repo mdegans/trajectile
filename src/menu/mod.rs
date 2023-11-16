@@ -28,7 +28,7 @@ const SCALE_SNAP_POINTS: [f32; 6] = [
     0.41666666666666663,
     0.5,
     // Hail Satan!
-    0.666666666, // Should be enough precision for anyone.
+    0.666_666_666, // Should be enough precision for anyone.
     1.0,
 ];
 
