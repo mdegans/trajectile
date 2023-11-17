@@ -1,4 +1,4 @@
-use std::{borrow::Cow, num::NonZeroU16, time::Instant};
+use std::{borrow::Cow, time::Instant};
 
 use winit::{
     dpi::PhysicalPosition,
@@ -9,7 +9,7 @@ use winit::{
 
 use crate::{
     input::detect_click_flick_drag_drop,
-    model::texture::atlas::{self, SubTexture, SubTextureID},
+    model::texture::atlas::{self},
     window::Window,
 };
 

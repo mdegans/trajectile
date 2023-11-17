@@ -1,6 +1,6 @@
 // Vertex shader
 
-// Shared state between the WindowState and this shader.
+// Shared state between the crate::window::Window and this shader.
 struct WindowUniform {
     // Cursor logical position.
     cursor_position: vec2<f32>,
@@ -16,9 +16,7 @@ struct WindowUniform {
     touchpad_pressure: f32,
 }
 
-@group(1) @binding(0)
-var<uniform> window: WindowUniform;
-
+// Shared state between the crate::menu::Menu and this shader.
 struct MenuUniform {
     selected: u32,
     visibility: f32,
@@ -26,10 +24,11 @@ struct MenuUniform {
     aspect_ratio: f32,
 }
 
+@group(1) @binding(0)
+var<uniform> window: WindowUniform;
 
 @group(1) @binding(1)
 var<uniform> menu: MenuUniform;
-
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -48,6 +47,28 @@ struct VertexOutput {
     @location(0) color: vec4<f32>,
     @location(1) uv_coords: vec2<f32>,
 };
+
+// TODO: Inline the geometry. We can cut out a bunch of code in the app logic if
+// we create it here directly. We can fake motion blur by making the upper and
+// lower vertices of the quad slightly transparent. The tile will have a "Tail"
+// that fades out as it moves, and it's stupid easy to do. We are just moving
+// some vertices around. On the leading edge, the vertices are set to the same
+// position as the leading edge. On the tail, they are set to the previous
+// position. The previous position is stored in a uniform buffer. It will not
+// blur the texture, but it will blur the tail of the tile, which has a jarring
+// transition between the tile and the background. It will look like the tile is
+// sliding instead of a bunch of squares overlayed oddly as it does now. Within
+// the tile we can probably filter vertically to fix the inside of each tile. We
+// just need to make a 1d blur kernel and apply it to each column of the
+// texture. We would need a separate buffer for that, so it might not be worth
+// it. Or we can chop this file up into pieces and generate it dynamically on
+// app init. That would be a lot of work, but it would be a lot of fun too.
+//
+// The goal here is to have a blur that is fast enough to run on nearly anything
+// and it should look good enough to work, especially if we set the texture
+// repeat mode to clamp to edge. That way the blur will streak off the tail of
+// the tile "correctly" if we're clever with our UV coords. We don't need to
+// blur the inside of the tile.
 
 @vertex
 fn vs_main(
