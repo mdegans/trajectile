@@ -3,7 +3,7 @@ use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::{
-    dpi::{LogicalPosition, PhysicalPosition},
+    dpi::LogicalPosition,
     event::{DeviceId, MouseScrollDelta, TouchPhase, VirtualKeyCode},
 };
 
@@ -29,19 +29,19 @@ const ZOOM_LIMITS: [f32; 8] = [
     // 1/4
     0.25,
     // 3/10
-    0.29166666666666663,
+    0.291_666_666_666_666,
     // 1/3
     0.333333333,
     // 5/12
-    0.416666666,
+    0.416_666_666_666_666,
     // 1/2
     0.5,
     // Hail Satan!
-    0.666_666_666, // Should be enough precision for anyone.
+    0.666_666_666_666_666, // Should be enough precision for anyone.
     1.0,
 ];
 
-const WINDOW_BOUNDS: BBox<state::Good, f32, 2> = BBox {
+const WGSL_BOUNDS: BBox<state::Good, f32, 2> = BBox {
     min: vec2 {
         data: [-1.0, -1.0],
         state: std::marker::PhantomData::<state::Good>,
@@ -676,7 +676,7 @@ impl<T> MenuScreen<state::Render, T> {
                     self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
                 );
 
-            let border = (WINDOW_BOUNDS.width() % self.uniform.edge_length)
+            let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
                 / (self.n_cols as f32 + 1.0);
             let target_offset =
                 (self.uniform.edge_length + border) * row as f32;
@@ -716,7 +716,7 @@ impl<T> MenuScreen<state::Render, T> {
         let start = self.selected_tile.saturating_sub(127);
 
         // Infinite grid iterator starting at the start.
-        let offsets = WINDOW_BOUNDS
+        let offsets = WGSL_BOUNDS
             .grid(self.uniform.edge_length, start)
             .map(|bbx| bbx.min);
 
