@@ -252,11 +252,12 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
         // SubTexture. The SubTexture is then used to render the tile.
         let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
 
+        // The load queue is used to send image loading requests to the load
+        // thread. The load thread will send the loaded image back to the event
+        // loop.
         let (load_queue, from_main_thread) =
             std::sync::mpsc::channel::<Option<(u16, Uri)>>();
-
         let to_event_loop = proxy.clone();
-
         let load_thread = std::thread::spawn(move || {
             // Sending `None`` into `load_queue` signals the thread to exit.
             while let Ok(Some((tile_index, uri))) = from_main_thread.recv() {
@@ -392,7 +393,9 @@ impl<T> MenuScreen<state::Render, T> {
     /// Activate the tile by *instance* index (0-255).
     fn activate_by_instance(&mut self, index: u8) {
         let proxy = self.proxy.clone();
-        self.select_by_instance(index).on_activate(proxy);
+        let tile = self.select_by_instance(index);
+        log::info!("Activated: {:?}", tile);
+        tile.on_activate(proxy);
     }
 
     /// Activate by position in WGPU coordinates (-1.0, -1.0 bottom left, 1.0,
@@ -423,7 +426,6 @@ impl<T> MenuScreen<state::Render, T> {
             .unwrap();
 
             if bbx.contains(&position) {
-                // TODO: this belongs in a helper function.
                 self.activate_by_instance(i.try_into().unwrap());
                 return;
             }
@@ -547,7 +549,7 @@ impl<T> MenuScreen<state::Render, T> {
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
-                self.zoom_index = self.closest_zoom_index().0;
+                self.zoom_index = self.closest_zoom().0;
                 self.zoom_snap = true;
             }
         }
@@ -595,34 +597,10 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Update the menu. This should be called once per frame.
     pub fn update(&mut self, queue: &wgpu::Queue) {
-        if self.visible {
-            if self.uniform.visibility < 1.0 {
-                // Fading in
-                let mut inverse = 1.0 - self.uniform.visibility;
-                inverse *= 0.9;
-                self.uniform.visibility = 1.0 - inverse;
-                debug_assert!(self.uniform.visibility > 0.0);
-            }
-            self.update_animation();
+        if self.update_animation() {
             self.update_uniform(queue);
             self.update_instances(queue);
-        } else {
-            if self.uniform.visibility > 0.0 {
-                // Fading out
-                self.uniform.visibility *= 0.9;
-                debug_assert!(self.uniform.visibility < 1.0);
-                queue.write_buffer(
-                    &self.uniform_buffer,
-                    0,
-                    bytemuck::cast_slice(&[self.uniform]),
-                );
-                self.update_animation();
-                self.update_uniform(queue);
-                self.update_instances(queue);
-            }
         }
-
-        self.uniform.visibility = self.uniform.visibility.clamp(0.0, 1.0);
     }
 
     /// Update the uniform buffer.
@@ -637,28 +615,36 @@ impl<T> MenuScreen<state::Render, T> {
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
         // The start of the visible grid is the current tile minus 127 tiles.
+        // FIXME: This is the right way to do it, but the center can't be the
+        // selected tile because the selected tile is not always in the center
+        // of the screen (scroll will move it off screen). In these cases the
+        // illusion of infinite scrolling is broken. Instead, the center should
+        // be the tile that is closest to the center of the screen. We can
+        // calculate that with the scroll offset, edge length, and aspect ratio.
         let start = self.selected_tile.saturating_sub(127);
-        let mut end = start;
 
         // Infinite grid iterator starting at the start.
         let offsets = WINDOW_BOUNDS
-            .grid(self.uniform.edge_length, start.try_into().unwrap())
+            .grid(self.uniform.edge_length, start)
             .map(|bbx| bbx.min);
 
         // Tiles, starting at start.
         let tiles = self.menu.children[start as usize..].iter();
 
-        // We slide a window of 256 tiles over the grid layout by ofsetting the
+        // Update the 256 instances with their corresponding tile and offset.
         for (i, ((offset_x_y, tile), instance)) in
             (0..u8::MAX).zip(offsets.zip(tiles).zip(self.instances.iter_mut()))
         {
             // Update the mapping of instance index to tile index.
             self.instance_to_tile[i as usize] = i as u16 + start;
 
+            // Update the instance position offset.
             instance.offset_x_y.data[0] = offset_x_y[0];
             instance.offset_x_y.data[1] = (offset_x_y[1] + self.scroll_offset)
                 * self.uniform.aspect_ratio;
 
+            // Update the instance UV offset if the tile has an associated
+            // texture.
             if let Some(id) = self.tile_to_id.get(&(i as u16 + start)) {
                 // Tile has associated texture. Set the UV offset.
                 instance.offset_u_v = id.uv().min;
@@ -715,13 +701,12 @@ impl<T> MenuScreen<state::Render, T> {
         )
     }
 
-    /// Get the closest zoom index and edge length to the current edge length.
-    fn closest_zoom_index(&self) -> (usize, f32) {
-        let (closest_zoom_index, closest_zoom) = self
-            .zoom_intervals
-            .iter()
-            .enumerate()
-            .fold((0, 0.0), |(closest_i, closest_len), (i, len)| {
+    /// Get the closest zoom interval and edge length to the current edge
+    /// length.
+    fn closest_zoom(&self) -> (usize, f32) {
+        self.zoom_intervals.iter().enumerate().fold(
+            (0, 0.0),
+            |(closest_i, closest_len), (i, len)| {
                 if (self.uniform.edge_length - closest_len).abs()
                     > (self.uniform.edge_length - len).abs()
                 {
@@ -729,36 +714,67 @@ impl<T> MenuScreen<state::Render, T> {
                 } else {
                     (closest_i, closest_len)
                 }
-            });
-
-        (closest_zoom_index, closest_zoom)
+            },
+        )
     }
 
-    /// Update animation one tick.
-    pub fn update_animation(&mut self) {
+    /// Update animation one tick. Returns true if there is any visibility left.
+    // FIXME: the speed of these animations depends on the display refresh. If
+    // vsync is off, the animation may be unusably fast. If vsync is on, the
+    // animation may be too slow. A timer would be the obvious fix, but there
+    // would be pacing issues. What we can do is guess at the refresh rate and
+    // use that to calculate the animation speed. Generally, the refresh rate
+    // is a multiple of 12 or 15. So we can guess at the refresh rate and
+    // calculate the animation speed based on that. We already keep the fps
+    // so finding whatever value is closest to that should be easy.
+    pub fn update_animation(&mut self) -> bool {
+        if self.visible {
+            if self.uniform.visibility < 1.0 {
+                // Fading in
+                let mut inverse = 1.0 - self.uniform.visibility;
+                inverse *= 0.9;
+                self.uniform.visibility = 1.0 - inverse;
+                debug_assert!(self.uniform.visibility > 0.0);
+            }
+        } else {
+            if self.uniform.visibility > 0.0 {
+                // Fading out
+                self.uniform.visibility *= 0.9;
+                debug_assert!(self.uniform.visibility < 1.0);
+            } else {
+                return false;
+            }
+        }
+
         // Cheapo animation. This snaps the edge length to the closest interval.
         if self.zoom_snap {
-            let (closest_zoom_index, closest_zoom) = self.closest_zoom_index();
+            let (closest_zoom_index, closest_zoom) = self.closest_zoom();
 
             let target_zoom = if self.zoom_index == closest_zoom_index {
                 // The target is unchanged.
                 closest_zoom
             } else {
-                // Otherwise, we want to snap to the closest zoom level. This can
-                // happen when touchpad zooming.
+                // Otherwise, we want to snap to the closest zoom interval. This
+                // can happen when touchpad zooming. Otherwise the animation
+                // will "fight" the user's attempt to zoom.
                 self.zoom_intervals[self.zoom_index]
             };
 
+            // This bit here does the actual animation. Each tick we get closer
+            // to the target zoom by about 1/16th of the distance. 120hz is the
+            // display refresh this was written on, so it must be adjusted in
+            // the future.
             self.uniform.edge_length =
                 ((self.uniform.edge_length * 15.0) + target_zoom) / 16.0;
         }
 
+        // This must be calculated after the edge length is animated but before
+        // the centering animation below.
         self.n_cols = ((2.0 / self.uniform.edge_length) as u32 as u8)
             .min(8)
             .max(2);
 
-        // This snaps the "camera" to the target tile. This works at all zoom
-        // levels.
+        // This snaps the "camera" to the selected tile.
         if self.center_on_selected {
             // Ok, so the target position for the "camera" is the edge length
             // * row of the selected tile.
@@ -768,23 +784,23 @@ impl<T> MenuScreen<state::Render, T> {
                 .saturating_sub(
                     self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
                 );
-            // So this is the same formula used in bbox::try_layout... It might
-            // be better for that function to return the border.
+
             let border = (WINDOW_BOUNDS.width() % self.uniform.edge_length)
                 / (self.n_cols as f32 + 1.0);
             let target_offset =
                 (self.uniform.edge_length + border) * row as f32;
 
-            // This is a hacky way of doing animation that will depend on the
-            // display refresh. Each iteration we get closer by a quarter of the
-            // distance. It also sets the y blur to the scroll delta over the
-            // previous frame.
+            // Each tick we get closer to the target offset by about 1/4th of
+            // the distance. This will also need to be adjusted for refresh
+            // rate.
             let mut distance = self.scroll_offset;
             self.scroll_offset =
                 ((self.scroll_offset * 3.0) + target_offset) / 4.0;
             distance -= self.scroll_offset;
             self.uniform.y_blur = (distance / 2.0).abs();
         }
+
+        true
     }
 
     /// Toggle the menu.

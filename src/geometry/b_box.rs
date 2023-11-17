@@ -19,10 +19,6 @@ use super::point::vec2;
 ///
 /// [`Good`]: crate::object::state::Good
 /// [`State`]: crate::object::state::State
-// FIXME(mdegans): A BBox is zeroable in the Good state, but a class invariant
-// is that we can't have zero-sized BBoxes. Either we have to remove the
-// invariant or rethink how we provide a slice of BBoxes to the GPU. Ideally
-// we would want Zeroable for the initial state, but that's not possible.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, PartialOrd, Eq)]
 #[repr(C)]
 pub struct BBox<S, T, const ND: usize>
@@ -399,8 +395,8 @@ mod tests {
         // addition to the points themselves being Good, the class invariant
         // that min <= max is upheld for a BBox to be Good.
         let bbox = BBox::from_min_max(
-            Point::try_from([0.0, 0.0, 0.0]).unwrap(),
-            Point::try_from([1.0, 2.0, 3.0]).unwrap(),
+            [0.0, 0.0, 0.0].try_into().unwrap(),
+            [1.0, 2.0, 3.0].try_into().unwrap(),
         )
         .unwrap();
 
