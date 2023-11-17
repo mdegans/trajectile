@@ -214,7 +214,11 @@ impl<T> AppState<T> {
                 device_id,
                 position,
             } => {
-                window.menu.on_click(device_id, position, &window.config);
+                window.menu.on_click(
+                    device_id,
+                    position.to_logical(window.scale_factor),
+                    &window.config,
+                );
                 log::info!(
                     "Click event at position (physical, logical): ({:?}, {:?})",
                     position,

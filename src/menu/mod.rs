@@ -10,7 +10,7 @@ use winit::{
 use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU16, path::PathBuf};
 
 pub mod tile;
-pub use tile::Tile;
+pub use tile::{Bounds, Tile};
 
 use crate::{
     geometry::{point::vec2, BBox},
@@ -21,11 +21,8 @@ use crate::{
     object::state::{self},
 };
 
-use self::tile::Bounds;
-
-/// These are the snap points for tile edge length. The edge length will
+/// These are the snap points for tile edge length (zoom). The edge length will
 /// gravitate away from these values towards the interval of these values.
-/// This affects zooming and an animation.
 const ZOOM_LIMITS: [f32; 8] = [
     // 1/5
     0.2,
@@ -385,6 +382,54 @@ impl<T> MenuScreen<state::Render, T> {
         }
     }
 
+    /// Select the tile by *instance* index (0-255).
+    fn select_by_instance(&mut self, index: u8) -> &Tile {
+        self.selected_tile = self.instance_to_tile[index as usize];
+        self.on_selection_change();
+        &mut self.menu.children[self.selected_tile as usize]
+    }
+
+    /// Activate the tile by *instance* index (0-255).
+    fn activate_by_instance(&mut self, index: u8) {
+        let proxy = self.proxy.clone();
+        self.select_by_instance(index).on_activate(proxy);
+    }
+
+    /// Activate by position in WGPU coordinates (-1.0, -1.0 bottom left, 1.0,
+    /// 1.0 top right).
+    ///
+    /// Time complexity: O(1) because there are a constant number of instances.
+    fn activate_by_position(&mut self, mut position: vec2<f32>) {
+        // FIXME: The positions are offset by 1.0 because it's wrong by 1.0
+        // somewhere else (likely in multiple places). There are three different
+        // coordinate systems in this app: wgpu, uv, and pixel (of which there
+        // is logical and physical). Cleanup is required.
+        position.data[0] += 1.0;
+        position.data[1] -= 1.0 - self.uniform.edge_length;
+
+        for (i, instance) in self.instances.iter().enumerate() {
+            let bbx = BBox::from_min_max(
+                instance.offset_x_y,
+                vec2 {
+                    data: [
+                        instance.offset_x_y.data[0] + self.uniform.edge_length,
+                        instance.offset_x_y.data[1]
+                            + self.uniform.edge_length
+                                * self.uniform.aspect_ratio,
+                    ],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+            )
+            .unwrap();
+
+            if bbx.contains(&position) {
+                // TODO: this belongs in a helper function.
+                self.activate_by_instance(i.try_into().unwrap());
+                return;
+            }
+        }
+    }
+
     /// Called when the selection changes.
     fn on_selection_change(&mut self) {
         self.center_on_selected = true;
@@ -511,44 +556,19 @@ impl<T> MenuScreen<state::Render, T> {
     pub(crate) fn on_click(
         &mut self,
         device: DeviceId,
-        position: PhysicalPosition<f64>,
+        position: LogicalPosition<f32>,
         config: &wgpu::SurfaceConfiguration,
     ) {
         let wgpu_pos = vec2 {
             data: [
-                position.x as f32 / config.width as f32,
-                position.y as f32 / config.height as f32,
+                (position.x as f32 / config.width as f32) * 2.0 - 1.0,
+                -((position.y as f32 / config.height as f32) * 2.0 - 1.0),
             ],
             state: std::marker::PhantomData::<state::Good>,
         };
         log::info!("Clicked: ({:?})", wgpu_pos);
 
-        for (i, instance) in self.instances.iter().enumerate() {
-            let bbx = BBox::from_min_max(
-                instance.offset_x_y,
-                vec2 {
-                    data: [
-                        instance.offset_x_y.data[0] + self.uniform.edge_length,
-                        instance.offset_x_y.data[1]
-                            + self.uniform.edge_length
-                                * self.uniform.aspect_ratio,
-                    ],
-                    state: std::marker::PhantomData::<state::Good>,
-                },
-            )
-            .unwrap();
-
-            if bbx.contains(&wgpu_pos) {
-                // TODO: this belongs in a helper function.
-                self.selected_tile = i as u16;
-                self.on_selection_change();
-                let tile_index = self.instance_to_tile[i];
-                let tile = &self.menu.children[tile_index as usize];
-                log::info!("Activated: {:#?}", tile);
-                tile.on_activate(self.proxy.clone());
-                return;
-            }
-        }
+        self.activate_by_position(wgpu_pos)
     }
 
     pub(crate) fn on_mouse_wheel(
