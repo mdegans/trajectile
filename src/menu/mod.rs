@@ -597,10 +597,100 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Update the menu. This should be called once per frame.
     pub fn update(&mut self, queue: &wgpu::Queue) {
+        // Do the animation.
         if self.update_animation() {
+            // The menu has some visibility left. Update the uniform and
+            // instances.
             self.update_uniform(queue);
             self.update_instances(queue);
         }
+    }
+
+    /// Update animation one tick. Returns true if there is any visibility left
+    /// and buffers need to be updated.
+    // FIXME: the speed of these animations depends on the display refresh. If
+    // vsync is off, the animation may be unusably fast. If vsync is on, the
+    // animation may be too slow. A timer would be the obvious fix, but there
+    // would be pacing issues. What we can do is guess at the refresh rate and
+    // use that to calculate the animation speed. Generally, the refresh rate
+    // is a multiple of 12 or 15. So we can guess at the refresh rate and
+    // calculate the animation speed based on that. We already keep the fps
+    // so finding whatever value is closest to that should be easy.
+    pub fn update_animation(&mut self) -> bool {
+        if self.visible {
+            if self.uniform.visibility < 1.0 {
+                // Fading in
+                let mut inverse = 1.0 - self.uniform.visibility;
+                inverse *= 0.9;
+                self.uniform.visibility = 1.0 - inverse;
+                debug_assert!(self.uniform.visibility >= 0.0);
+            }
+        } else {
+            if self.uniform.visibility > 0.0 {
+                // Fading out
+                self.uniform.visibility *= 0.9;
+                debug_assert!(self.uniform.visibility <= 1.0);
+            } else {
+                return false;
+            }
+        }
+
+        // Cheapo animation. This snaps the edge length to the closest interval.
+        if self.zoom_snap {
+            let (closest_zoom_index, closest_zoom) = self.closest_zoom();
+
+            let target_zoom = if self.zoom_index == closest_zoom_index {
+                // The target is unchanged.
+                closest_zoom
+            } else {
+                // Otherwise, we want to snap to the closest zoom interval. This
+                // can happen when touchpad zooming. Otherwise the animation
+                // will "fight" the user's attempt to zoom.
+                self.zoom_intervals[self.zoom_index]
+            };
+
+            // This bit here does the actual animation. Each tick we get closer
+            // to the target zoom by about 1/16th of the distance. 120hz is the
+            // display refresh this was written on, so it must be adjusted in
+            // the future.
+            self.uniform.edge_length =
+                ((self.uniform.edge_length * 15.0) + target_zoom) / 16.0;
+        }
+
+        // This must be calculated after the edge length is animated but before
+        // the centering animation below.
+        self.n_cols = ((2.0 / self.uniform.edge_length) as u32 as u8)
+            .min(8)
+            .max(2);
+
+        // This snaps the "camera" to the selected tile.
+        if self.center_on_selected {
+            // Ok, so the target position for the "camera" is the edge length
+            // * row of the selected tile.
+            let row = (self.selected_tile / self.n_cols as u16)
+                // This puts the tile closer to the center of the screen and it
+                // works at all zoom levels. It's not centered, but centered
+                // doesn't look as nice.
+                .saturating_sub(
+                    self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
+                );
+
+            let border = (WINDOW_BOUNDS.width() % self.uniform.edge_length)
+                / (self.n_cols as f32 + 1.0);
+            let target_offset =
+                (self.uniform.edge_length + border) * row as f32;
+
+            // Each tick we get closer to the target offset by about 1/4th of
+            // the distance. This will also need to be adjusted for refresh
+            // rate.
+            let mut distance = self.scroll_offset;
+            self.scroll_offset =
+                ((self.scroll_offset * 3.0) + target_offset) / 4.0;
+            distance -= self.scroll_offset;
+            self.uniform.y_blur = (distance / 2.0).abs();
+        }
+
+        true
     }
 
     /// Update the uniform buffer.
@@ -615,6 +705,7 @@ impl<T> MenuScreen<state::Render, T> {
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
         // The start of the visible grid is the current tile minus 127 tiles.
+        // The idea is slide a window of 256 tiles over the menu tiles.
         // FIXME: This is the right way to do it, but the center can't be the
         // selected tile because the selected tile is not always in the center
         // of the screen (scroll will move it off screen). In these cases the
@@ -716,91 +807,6 @@ impl<T> MenuScreen<state::Render, T> {
                 }
             },
         )
-    }
-
-    /// Update animation one tick. Returns true if there is any visibility left.
-    // FIXME: the speed of these animations depends on the display refresh. If
-    // vsync is off, the animation may be unusably fast. If vsync is on, the
-    // animation may be too slow. A timer would be the obvious fix, but there
-    // would be pacing issues. What we can do is guess at the refresh rate and
-    // use that to calculate the animation speed. Generally, the refresh rate
-    // is a multiple of 12 or 15. So we can guess at the refresh rate and
-    // calculate the animation speed based on that. We already keep the fps
-    // so finding whatever value is closest to that should be easy.
-    pub fn update_animation(&mut self) -> bool {
-        if self.visible {
-            if self.uniform.visibility < 1.0 {
-                // Fading in
-                let mut inverse = 1.0 - self.uniform.visibility;
-                inverse *= 0.9;
-                self.uniform.visibility = 1.0 - inverse;
-                debug_assert!(self.uniform.visibility > 0.0);
-            }
-        } else {
-            if self.uniform.visibility > 0.0 {
-                // Fading out
-                self.uniform.visibility *= 0.9;
-                debug_assert!(self.uniform.visibility < 1.0);
-            } else {
-                return false;
-            }
-        }
-
-        // Cheapo animation. This snaps the edge length to the closest interval.
-        if self.zoom_snap {
-            let (closest_zoom_index, closest_zoom) = self.closest_zoom();
-
-            let target_zoom = if self.zoom_index == closest_zoom_index {
-                // The target is unchanged.
-                closest_zoom
-            } else {
-                // Otherwise, we want to snap to the closest zoom interval. This
-                // can happen when touchpad zooming. Otherwise the animation
-                // will "fight" the user's attempt to zoom.
-                self.zoom_intervals[self.zoom_index]
-            };
-
-            // This bit here does the actual animation. Each tick we get closer
-            // to the target zoom by about 1/16th of the distance. 120hz is the
-            // display refresh this was written on, so it must be adjusted in
-            // the future.
-            self.uniform.edge_length =
-                ((self.uniform.edge_length * 15.0) + target_zoom) / 16.0;
-        }
-
-        // This must be calculated after the edge length is animated but before
-        // the centering animation below.
-        self.n_cols = ((2.0 / self.uniform.edge_length) as u32 as u8)
-            .min(8)
-            .max(2);
-
-        // This snaps the "camera" to the selected tile.
-        if self.center_on_selected {
-            // Ok, so the target position for the "camera" is the edge length
-            // * row of the selected tile.
-            let row = (self.selected_tile / self.n_cols as u16)
-                // This puts the tile closer to the center of the screen and it
-                // works at all zoom levels.
-                .saturating_sub(
-                    self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
-                );
-
-            let border = (WINDOW_BOUNDS.width() % self.uniform.edge_length)
-                / (self.n_cols as f32 + 1.0);
-            let target_offset =
-                (self.uniform.edge_length + border) * row as f32;
-
-            // Each tick we get closer to the target offset by about 1/4th of
-            // the distance. This will also need to be adjusted for refresh
-            // rate.
-            let mut distance = self.scroll_offset;
-            self.scroll_offset =
-                ((self.scroll_offset * 3.0) + target_offset) / 4.0;
-            distance -= self.scroll_offset;
-            self.uniform.y_blur = (distance / 2.0).abs();
-        }
-
-        true
     }
 
     /// Toggle the menu.
