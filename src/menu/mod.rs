@@ -631,6 +631,7 @@ impl<T> MenuScreen<state::Render, T> {
                 self.uniform.visibility *= 0.9;
                 debug_assert!(self.uniform.visibility <= 1.0);
             } else {
+                // No visibility left. The menu is invisible.
                 return false;
             }
         }
