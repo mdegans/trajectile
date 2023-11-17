@@ -3,7 +3,7 @@ use image::DynamicImage;
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::{
-    dpi::LogicalPosition,
+    dpi::{LogicalPosition, PhysicalPosition},
     event::{DeviceId, MouseScrollDelta, TouchPhase, VirtualKeyCode},
 };
 
@@ -185,6 +185,8 @@ pub struct MenuScreen<S, T: 'static> {
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`SubTexture`].
     id_to_subtexture: [Option<SubTexture<T>>; 256],
+    /// Map of instance index to tile index.
+    instance_to_tile: [u16; 256],
     /// Map of [`SubTextureID::index`] to [`Tile`] index. If the entry for a
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`Tile`].
@@ -302,6 +304,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             id_to_subtexture: std::array::from_fn(|_| None),
             id_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
+            instance_to_tile: [0; 256],
             tile_to_id: BTreeMap::new(),
             center_on_selected: true,
             zoom_snap: true,
@@ -505,6 +508,49 @@ impl<T> MenuScreen<state::Render, T> {
         }
     }
 
+    pub(crate) fn on_click(
+        &mut self,
+        device: DeviceId,
+        position: PhysicalPosition<f64>,
+        config: &wgpu::SurfaceConfiguration,
+    ) {
+        let wgpu_pos = vec2 {
+            data: [
+                position.x as f32 / config.width as f32,
+                position.y as f32 / config.height as f32,
+            ],
+            state: std::marker::PhantomData::<state::Good>,
+        };
+        log::info!("Clicked: ({:?})", wgpu_pos);
+
+        for (i, instance) in self.instances.iter().enumerate() {
+            let bbx = BBox::from_min_max(
+                instance.offset_x_y,
+                vec2 {
+                    data: [
+                        instance.offset_x_y.data[0] + self.uniform.edge_length,
+                        instance.offset_x_y.data[1]
+                            + self.uniform.edge_length
+                                * self.uniform.aspect_ratio,
+                    ],
+                    state: std::marker::PhantomData::<state::Good>,
+                },
+            )
+            .unwrap();
+
+            if bbx.contains(&wgpu_pos) {
+                // TODO: this belongs in a helper function.
+                self.selected_tile = i as u16;
+                self.on_selection_change();
+                let tile_index = self.instance_to_tile[i];
+                let tile = &self.menu.children[tile_index as usize];
+                log::info!("Activated: {:#?}", tile);
+                tile.on_activate(self.proxy.clone());
+                return;
+            }
+        }
+    }
+
     pub(crate) fn on_mouse_wheel(
         &mut self,
         delta: MouseScrollDelta,
@@ -586,7 +632,8 @@ impl<T> MenuScreen<state::Render, T> {
         for (i, ((offset_x_y, tile), instance)) in
             (0..u8::MAX).zip(offsets.zip(tiles).zip(self.instances.iter_mut()))
         {
-            end = (i as u16).wrapping_add(start);
+            // Update the mapping of instance index to tile index.
+            self.instance_to_tile[i as usize] = i as u16 + start;
 
             instance.offset_x_y.data[0] = offset_x_y[0];
             instance.offset_x_y.data[1] = (offset_x_y[1] + self.scroll_offset)
@@ -611,7 +658,7 @@ impl<T> MenuScreen<state::Render, T> {
                 *highlight *= 0.9;
             } else {
                 // Selected, set to 0.25
-                *highlight = 0.25;
+                *highlight = 0.5;
             }
 
             // Add the highlight to the color.
@@ -619,9 +666,6 @@ impl<T> MenuScreen<state::Render, T> {
             instance.color.data[1] += *highlight;
             instance.color.data[2] += *highlight;
         }
-
-        debug_assert!(end >= start);
-        debug_assert!(end - start <= 255);
 
         queue.write_buffer(
             &self.instance_buffer,

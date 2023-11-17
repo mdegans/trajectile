@@ -54,7 +54,7 @@ pub struct Window<T: 'static> {
     surface: wgpu::Surface,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
+    pub(crate) config: wgpu::SurfaceConfiguration,
     /// Current theme,
     theme: Theme,
     /// The current scale factor.
