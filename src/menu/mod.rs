@@ -248,7 +248,8 @@ pub struct MenuScreen<S, T: 'static> {
     id_to_tile: [Option<core::num::NonZeroU16>; 256],
     /// Reverse mapping of [`Tile`] index to [`SubTextureID`].
     tile_to_id: BTreeMap<u16, SubTextureID>,
-    /// The currently selected tile (not the index of the instance).
+    /// Index of the selected tile in [`Menu::children`]. This is not to be
+    /// confused with the instance index, which is a u8
     pub(crate) selected_tile: u16,
     /// If true, the zoom wil be snapped to zoom intervals.
     pub(crate) zoom_snap: bool,
@@ -594,12 +595,15 @@ impl<T> MenuScreen<state::Render, T> {
             let relative_scroll = delta_y / config.height as f64;
             let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
                 / (self.n_cols as f32 + 1.0);
-            self.scroll_offset -= (relative_scroll * 2.0) as f32
+            self.scroll_offset -= (relative_scroll * 24.0) as f32
                 * (self.uniform.edge_length + border);
 
             log::info!("Cursor speed: {}", self.speed.average());
         }
 
+        if self.mouse_down {
+            self.selected_tile = self.closest_tile();
+        }
         // self.scroll_offset += wgpu_pos.data[1];
     }
 
@@ -616,7 +620,7 @@ impl<T> MenuScreen<state::Render, T> {
                 // scaling around origin and the number of columns changes
                 // and the y jumps and as a result the "camera" can end up in
                 // the blackness of the void.
-                self.focus = FocusOn::Selected;
+                self.focus = FocusOn::Center;
                 self.zoom_snap = false;
             }
             TouchPhase::Moved => {
@@ -667,10 +671,22 @@ impl<T> MenuScreen<state::Render, T> {
             }
             (ElementState::Released, MouseButton::Left) => {
                 self.mouse_down = false;
-                self.focus = FocusOn::Center;
+                self.focus = FocusOn::Selected;
+                self.selected_tile = self.closest_tile();
             }
             _ => {}
         }
+    }
+
+    // Closest tile to the center of the screen.
+    pub(crate) fn closest_tile(&self) -> u16 {
+        let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
+            / (self.n_cols as f32 + 1.0);
+        let target_row = ((self.scroll_offset + border)
+            / (self.uniform.edge_length + border))
+            .round() as u16;
+
+        (target_row * self.n_cols as u16).min(self.menu.children.len() as u16)
     }
 
     /// On click, activate the tile at the position.
@@ -700,9 +716,6 @@ impl<T> MenuScreen<state::Render, T> {
         scale_factor: f64,
         config: &wgpu::SurfaceConfiguration,
     ) {
-        // We should turn snapping off if the user scrolls.
-        self.focus = FocusOn::Nothing;
-
         match delta {
             MouseScrollDelta::LineDelta(_, down) => {
                 self.scroll_offset -= down / 256.0 * scale_factor as f32;
@@ -718,11 +731,20 @@ impl<T> MenuScreen<state::Render, T> {
         let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
             / (self.n_cols as f32 + 1.0);
 
-        self.scroll_offset = self.scroll_offset.max(0.0).min(
+        self.scroll_offset = self.scroll_offset.min(
             border
                 + ((self.uniform.edge_length + border)
                     * (self.menu.children.len() / self.n_cols as usize) as f32),
         );
+
+        self.selected_tile = self.closest_tile();
+
+        if self.scroll_offset < 0.0 {
+            // We are at the top of the menu. Snap to the top.
+            self.focus = FocusOn::Center;
+        } else {
+            self.focus = FocusOn::Nothing;
+        }
     }
 
     /// Update the menu. This should be called once per frame.
@@ -803,6 +825,7 @@ impl<T> MenuScreen<state::Render, T> {
             .min(8)
             .max(2);
 
+        // Center the camera on the selected tile.
         let target_row: u16 = match self.focus {
             FocusOn::Selected => (self.selected_tile / self.n_cols as u16)
                 // This puts the tile closer to the center of the screen and it
@@ -811,14 +834,7 @@ impl<T> MenuScreen<state::Render, T> {
                 .saturating_sub(
                     self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
                 ),
-            FocusOn::Center => {
-                let offset = (self.scroll_offset as u64 as u16).max(2);
-
-                dbg!((offset, self.scroll_offset));
-
-                offset.ilog2().saturating_sub(1).max(2).try_into().unwrap()
-            }
-
+            FocusOn::Center => self.closest_tile() / self.n_cols as u16,
             FocusOn::Nothing => {
                 // Don't move the camera.
                 return true;
@@ -852,16 +868,9 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
-        // The start of the sliding window of 256 instances. Only these
-        // instances will be updated. This is the index of the tile that
-        // the camera will focus on. The tile isn't centered, but it's
-        // guaranteed to be in the window.
-        let start = match self.focus {
-            FocusOn::Center | FocusOn::Nothing => {
-                self.scroll_offset as u64 as u16 * self.n_cols as u16
-            }
-            FocusOn::Selected => self.selected_tile.saturating_sub(127),
-        };
+        // The start of the sliding window of 256 instances is the closest tile
+        // to the center of the screen minus 127.
+        let start = self.closest_tile().saturating_sub(127);
 
         // Infinite grid iterator starting at the start.
         let offsets = WGSL_BOUNDS
