@@ -241,6 +241,7 @@ pub struct MenuScreen<S, T: 'static> {
     id_to_subtexture: [Option<SubTexture<T>>; 256],
     /// Map of instance index to tile index.
     instance_to_tile: [u16; 256],
+    focus: FocusOn,
     /// Map of [`SubTextureID::index`] to [`Tile`] index. If the entry for a
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`Tile`].
@@ -249,9 +250,6 @@ pub struct MenuScreen<S, T: 'static> {
     tile_to_id: BTreeMap<u16, SubTextureID>,
     /// The currently selected tile (not the index of the instance).
     pub(crate) selected_tile: u16,
-    /// If true, the menu will focus on the selected tile by moving the "camera"
-    /// closer to the selected tile every frame.
-    pub(crate) center_on_selected: bool,
     /// If true, the zoom wil be snapped to zoom intervals.
     pub(crate) zoom_snap: bool,
     /// Pin the mouse to the menu.
@@ -367,7 +365,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             highlight: [0.0; 256],
             instance_to_tile: [0; 256],
             tile_to_id: BTreeMap::new(),
-            center_on_selected: true,
+            focus: FocusOn::Selected,
             zoom_snap: true,
             speed: Ring::new(),
             mouse_down: false,
@@ -500,7 +498,7 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Called when the selection changes.
     fn on_selection_change(&mut self) {
-        self.center_on_selected = true;
+        self.focus = FocusOn::Selected;
 
         log::info!("Selection changed: ({:#?})", self.selected_tile);
     }
@@ -590,15 +588,6 @@ impl<T> MenuScreen<state::Render, T> {
             return;
         }
 
-        // Transform the position to WGPU coordinates.
-        let wgpu_pos = vec2 {
-            data: [
-                (position.x as f32 / config.width as f32) * 2.0 - 1.0,
-                -((position.y as f32 / config.height as f32) * 2.0 - 1.0),
-            ],
-            state: std::marker::PhantomData::<state::Good>,
-        };
-
         self.speed.push(speed);
 
         if self.mouse_down | self.touch_down {
@@ -627,7 +616,7 @@ impl<T> MenuScreen<state::Render, T> {
                 // scaling around origin and the number of columns changes
                 // and the y jumps and as a result the "camera" can end up in
                 // the blackness of the void.
-                self.center_on_selected = true;
+                self.focus = FocusOn::Selected;
                 self.zoom_snap = false;
             }
             TouchPhase::Moved => {
@@ -674,10 +663,11 @@ impl<T> MenuScreen<state::Render, T> {
         match (state, button) {
             (ElementState::Pressed, MouseButton::Left) => {
                 self.mouse_down = true;
-                self.center_on_selected = false;
+                self.focus = FocusOn::Nothing;
             }
             (ElementState::Released, MouseButton::Left) => {
                 self.mouse_down = false;
+                self.focus = FocusOn::Center;
             }
             _ => {}
         }
@@ -711,7 +701,7 @@ impl<T> MenuScreen<state::Render, T> {
         config: &wgpu::SurfaceConfiguration,
     ) {
         // We should turn snapping off if the user scrolls.
-        self.center_on_selected = false;
+        self.focus = FocusOn::Nothing;
 
         match delta {
             MouseScrollDelta::LineDelta(_, down) => {
@@ -746,15 +736,26 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Update animation one tick. Returns true if there is any visibility left
     /// and buffers need to be updated.
+
     // FIXME: the speed of these animations depends on the display refresh. If
     // vsync is off, the animation may be unusably fast. If vsync is on, the
     // animation may be too slow. A timer would be the obvious fix, but there
     // would be pacing issues. What we can do is guess at the refresh rate and
-    // use that to calculate the animation speed. Generally, the refresh rate
-    // is a multiple of 12 or 15. So we can guess at the refresh rate and
-    // calculate the animation speed based on that. We already keep the fps
-    // so finding whatever value is closest to that should be easy.
+    // use that to calculate the animation speed. Generally, the refresh rate is
+    // a multiple of 12 or 15. So we can guess at the refresh rate and calculate
+    // the animation speed based on that. We already keep the fps so finding
+    // whatever value is closest to that should be easy. NOTE(medegans): So,
+    // before this was in the vertex shader but since there are only ever 256
+    // instances, it's probably better to do it on the CPU. My decision was
+    // mostly guided over readability and the ease of debugging, but it's
+    // possible that this is faster. I don't know. In any case, I don't think
+    // this will ever be a bottleneck.
+    //
+    // TODO(mdegans): I make an assumption above and it should be tested. It may
+    // be some platforms might perform better with the animation in the vertex
+    // shader. I don't think it matters. Low priority.
     pub fn update_animation(&mut self) -> bool {
+        // Fade in/out
         if self.visible {
             if self.uniform.visibility < 1.0 {
                 // Fading in
@@ -802,32 +803,40 @@ impl<T> MenuScreen<state::Render, T> {
             .min(8)
             .max(2);
 
-        // This snaps the "camera" to the selected tile.
-        if self.center_on_selected {
-            // Ok, so the target position for the "camera" is the edge length
-            // * row of the selected tile.
-            let row = (self.selected_tile / self.n_cols as u16)
+        let target_row: u16 = match self.focus {
+            FocusOn::Selected => (self.selected_tile / self.n_cols as u16)
                 // This puts the tile closer to the center of the screen and it
                 // works at all zoom levels. It's not centered, but centered
                 // doesn't look as nice.
                 .saturating_sub(
                     self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
-                );
+                ),
+            FocusOn::Center => {
+                let offset = (self.scroll_offset as u64 as u16).max(2);
 
-            let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
-                / (self.n_cols as f32 + 1.0);
-            let target_offset =
-                (self.uniform.edge_length + border) * row as f32;
+                dbg!((offset, self.scroll_offset));
 
-            // Each tick we get closer to the target offset by about 1/4th of
-            // the distance. This will also need to be adjusted for refresh
-            // rate.
-            let mut distance = self.scroll_offset;
-            self.scroll_offset =
-                ((self.scroll_offset * 3.0) + target_offset) / 4.0;
-            distance -= self.scroll_offset;
-            self.uniform.y_blur = (distance / 2.0).abs();
-        }
+                offset.ilog2().saturating_sub(1).max(2).try_into().unwrap()
+            }
+
+            FocusOn::Nothing => {
+                // Don't move the camera.
+                return true;
+            }
+        };
+
+        let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
+            / (self.n_cols as f32 + 1.0);
+        let target_offset =
+            (self.uniform.edge_length + border) * target_row as f32;
+
+        // Each tick we get closer to the target offset by about 1/4th of
+        // the distance. This will also need to be adjusted for refresh
+        // rate.
+        let mut distance = self.scroll_offset;
+        self.scroll_offset = ((self.scroll_offset * 3.0) + target_offset) / 4.0;
+        distance -= self.scroll_offset;
+        self.uniform.y_blur = (distance / 2.0).abs();
 
         true
     }
@@ -843,15 +852,16 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
-        // The start of the visible grid is the current tile minus 127 tiles.
-        // The idea is slide a window of 256 tiles over the menu tiles.
-        // FIXME: This is the right way to do it, but the center can't be the
-        // selected tile because the selected tile is not always in the center
-        // of the screen (scroll will move it off screen). In these cases the
-        // illusion of infinite scrolling is broken. Instead, the center should
-        // be the tile that is closest to the center of the screen. We can
-        // calculate that with the scroll offset, edge length, and aspect ratio.
-        let start = self.selected_tile.saturating_sub(127);
+        // The start of the sliding window of 256 instances. Only these
+        // instances will be updated. This is the index of the tile that
+        // the camera will focus on. The tile isn't centered, but it's
+        // guaranteed to be in the window.
+        let start = match self.focus {
+            FocusOn::Center | FocusOn::Nothing => {
+                self.scroll_offset as u64 as u16 * self.n_cols as u16
+            }
+            FocusOn::Selected => self.selected_tile.saturating_sub(127),
+        };
 
         // Infinite grid iterator starting at the start.
         let offsets = WGSL_BOUNDS
@@ -865,8 +875,10 @@ impl<T> MenuScreen<state::Render, T> {
         for (i, ((offset_x_y, tile), instance)) in
             (0..u8::MAX).zip(offsets.zip(tiles).zip(self.instances.iter_mut()))
         {
+            let current_tile_index = i as u16 + start;
+
             // Update the mapping of instance index to tile index.
-            self.instance_to_tile[i as usize] = i as u16 + start;
+            self.instance_to_tile[i as usize] = current_tile_index;
 
             // Update the instance position offset.
             instance.offset_x_y.data[0] = offset_x_y[0];
@@ -875,7 +887,7 @@ impl<T> MenuScreen<state::Render, T> {
 
             // Update the instance UV offset if the tile has an associated
             // texture.
-            if let Some(id) = self.tile_to_id.get(&(i as u16 + start)) {
+            if let Some(id) = self.tile_to_id.get(&current_tile_index) {
                 // Tile has associated texture. Set the UV offset.
                 instance.offset_u_v = id.uv().min;
             } else {
@@ -886,10 +898,13 @@ impl<T> MenuScreen<state::Render, T> {
             // Set the color of the tile.
             instance.color = tile.color();
 
+            // The `highlight` is added to the color.
+            // TODO overlay the highlight on top of the image. Add will cause
+            // clipping, although we might allow it on HDR displays.
             let highlight = &mut self.highlight[i as usize];
 
             // Set the highlight of the tile.
-            if self.selected_tile != (i as u16 + start) {
+            if self.selected_tile != current_tile_index {
                 // Not selected, fade out.
                 *highlight *= 0.9;
             } else {
@@ -952,6 +967,13 @@ impl<T> MenuScreen<state::Render, T> {
     pub fn toggle(&mut self) {
         self.visible = !self.visible;
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum FocusOn {
+    Center,
+    Nothing,
+    Selected,
 }
 
 #[cfg(test)]
