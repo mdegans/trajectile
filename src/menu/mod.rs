@@ -1,13 +1,24 @@
 use bytemuck::{Pod, Zeroable};
 use image::DynamicImage;
+use num::{Num, NumCast};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::{
     dpi::LogicalPosition,
-    event::{DeviceId, MouseScrollDelta, TouchPhase, VirtualKeyCode},
+    event::{
+        DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase,
+        VirtualKeyCode,
+    },
 };
 
-use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU16, path::PathBuf};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    iter::Sum,
+    num::NonZeroU16,
+    ops::{Add, Div},
+    path::PathBuf,
+};
 
 pub mod tile;
 pub use tile::{Bounds, Tile};
@@ -29,18 +40,20 @@ const ZOOM_LIMITS: [f32; 8] = [
     // 1/4
     0.25,
     // 3/10
-    0.291_666_666_666_666,
+    0.291_666_666_666_666, // Hail Satan!
     // 1/3
     0.333333333,
     // 5/12
     0.416_666_666_666_666,
     // 1/2
     0.5,
-    // Hail Satan!
+    // 2/3
     0.666_666_666_666_666, // Should be enough precision for anyone.
     1.0,
 ];
 
+/// The bounds of the menu in WGPU coordinates (-1.0, -1.0 bottom left, 1.0,
+/// 1.0 top right).
 const WGSL_BOUNDS: BBox<state::Good, f32, 2> = BBox {
     min: vec2 {
         data: [-1.0, -1.0],
@@ -62,6 +75,48 @@ impl Default for Menu {
     }
 }
 
+// Very simple ring buffer.
+#[derive(Debug, PartialEq)]
+struct Ring<T, const N: usize> {
+    data: [T; N],
+    index: usize,
+}
+
+impl<T, const N: usize> Ring<T, N> {
+    pub fn new() -> Self
+    where
+        T: Copy + num::Zero,
+    {
+        Self {
+            data: [T::zero(); N],
+            index: 0,
+        }
+    }
+
+    pub fn push(&mut self, value: T) {
+        self.data[self.index] = value;
+        self.index = (self.index + 1) % self.data.len();
+    }
+
+    /// Get the average speed over the last `len` samples. Values larger than
+    /// `len` will be clamped to `len`.
+    pub fn average_over(&self, len: usize) -> T
+    where
+        T: Add<Output = T> + Sum<T> + Copy + From<u16> + Div<T, Output = T>,
+    {
+        self.data.into_iter().sum::<T>()
+            / T::from(len.min(self.data.len()) as u16)
+    }
+
+    /// Get the average velocity over all samples.
+    pub fn average(&self) -> T
+    where
+        T: Add<Output = T> + Sum<T> + Copy + From<u16> + Div<T, Output = T>,
+    {
+        self.average_over(self.data.len())
+    }
+}
+
 /// A [`Menu`] is a collection of [`Tile`]s, some of which may be sub[`Menu`]s.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Debug, PartialEq)]
@@ -75,7 +130,7 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// Create a new menu.
+    /// Create a new menu with a title.
     pub fn new(title: impl Into<Cow<'static, str>>) -> Self {
         Self {
             title: title.into(),
@@ -83,23 +138,25 @@ impl Menu {
         }
     }
 
-    /// Create a new main menu from `main_menu.toml`.
+    /// Create a new main [`Menu`] from `main_menu.toml`.
     #[cfg(feature = "toml")]
     pub fn new_main() -> Self {
         Self::from_toml(include_str!("main_menu.toml"))
     }
 
+    /// Write the [`Menu`] to a toml [`String`]`.
     #[cfg(all(feature = "toml", feature = "serde"))]
     pub fn to_toml(&self) -> String {
         toml::to_string(self).unwrap()
     }
 
+    /// Create a [`Menu`] from a toml &[`str`].
     #[cfg(all(feature = "toml", feature = "serde"))]
     pub fn from_toml(toml: &str) -> Self {
         toml::from_str(toml).unwrap()
     }
 
-    /// Add a submenu to the menu.
+    /// Add a [`Menu`] to this [`Menu`].
     pub fn add_menu(mut self, menu: Menu) -> Self {
         self.children.push(Tile::Menu { menu });
         self
@@ -197,10 +254,16 @@ pub struct MenuScreen<S, T: 'static> {
     pub(crate) center_on_selected: bool,
     /// If true, the zoom wil be snapped to zoom intervals.
     pub(crate) zoom_snap: bool,
+    /// Pin the mouse to the menu.
+    pub(crate) mouse_down: bool,
+    /// Touch down.
+    pub(crate) touch_down: bool,
     /// The zoom snap points, which are intervals between snap points.
     zoom_intervals: Vec<f32>,
     /// The index of the current zoom level.
     zoom_index: usize,
+    /// Speed of the mouse in pixels per second.
+    speed: Ring<f64, 16>,
     /// The event loop proxy to send events to the main thread.
     pub(crate) proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
     /// Image loading queue. It is possible when the load is complete the index
@@ -306,6 +369,9 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             tile_to_id: BTreeMap::new(),
             center_on_selected: true,
             zoom_snap: true,
+            speed: Ring::new(),
+            mouse_down: false,
+            touch_down: false,
             zoom_intervals,
             zoom_index: 2,
             instance_buffer,
@@ -512,6 +578,42 @@ impl<T> MenuScreen<state::Render, T> {
         }
     }
 
+    pub(crate) fn on_cursor_moved(
+        &mut self,
+        device_id: DeviceId,
+        position: LogicalPosition<f32>,
+        speed: f64,
+        delta_y: f64,
+        config: &wgpu::SurfaceConfiguration,
+    ) {
+        if !self.visible {
+            return;
+        }
+
+        // Transform the position to WGPU coordinates.
+        let wgpu_pos = vec2 {
+            data: [
+                (position.x as f32 / config.width as f32) * 2.0 - 1.0,
+                -((position.y as f32 / config.height as f32) * 2.0 - 1.0),
+            ],
+            state: std::marker::PhantomData::<state::Good>,
+        };
+
+        self.speed.push(speed);
+
+        if self.mouse_down | self.touch_down {
+            let relative_scroll = delta_y / config.height as f64;
+            let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
+                / (self.n_cols as f32 + 1.0);
+            self.scroll_offset -= (relative_scroll * 2.0) as f32
+                * (self.uniform.edge_length + border);
+
+            log::info!("Cursor speed: {}", self.speed.average());
+        }
+
+        // self.scroll_offset += wgpu_pos.data[1];
+    }
+
     pub(crate) fn on_touchpad_magnify(
         &mut self,
         _device_id: DeviceId,
@@ -555,12 +657,40 @@ impl<T> MenuScreen<state::Render, T> {
         }
     }
 
+    pub(crate) fn on_touch(&self, touch: &winit::event::Touch) {
+        log::debug!("Touch: {:?}", touch);
+    }
+
+    pub(crate) fn on_mouse_input(
+        &mut self,
+        device_id: DeviceId,
+        state: ElementState,
+        button: MouseButton,
+    ) {
+        if !self.visible {
+            return;
+        }
+
+        match (state, button) {
+            (ElementState::Pressed, MouseButton::Left) => {
+                self.mouse_down = true;
+                self.center_on_selected = false;
+            }
+            (ElementState::Released, MouseButton::Left) => {
+                self.mouse_down = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// On click, activate the tile at the position.
     pub(crate) fn on_click(
         &mut self,
         device: DeviceId,
         position: LogicalPosition<f32>,
         config: &wgpu::SurfaceConfiguration,
     ) {
+        // Translate the position to WGPU coordinates.
         let wgpu_pos = vec2 {
             data: [
                 (position.x as f32 / config.width as f32) * 2.0 - 1.0,
@@ -568,6 +698,7 @@ impl<T> MenuScreen<state::Render, T> {
             ],
             state: std::marker::PhantomData::<state::Good>,
         };
+
         log::info!("Clicked: ({:?})", wgpu_pos);
 
         self.activate_by_position(wgpu_pos)
@@ -589,18 +720,25 @@ impl<T> MenuScreen<state::Render, T> {
             MouseScrollDelta::PixelDelta(physical_position) => {
                 let pos: LogicalPosition<f32> =
                     physical_position.to_logical(scale_factor);
+
                 self.scroll_offset -= (pos.y / config.height as f32) * 2.0;
             }
         };
-        self.scroll_offset = self.scroll_offset.max(0.0);
+
+        let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
+            / (self.n_cols as f32 + 1.0);
+
+        self.scroll_offset = self.scroll_offset.max(0.0).min(
+            border
+                + ((self.uniform.edge_length + border)
+                    * (self.menu.children.len() / self.n_cols as usize) as f32),
+        );
     }
 
     /// Update the menu. This should be called once per frame.
     pub fn update(&mut self, queue: &wgpu::Queue) {
-        // Do the animation.
         if self.update_animation() {
-            // The menu has some visibility left. Update the uniform and
-            // instances.
+            // Buffers need to be updated.
             self.update_uniform(queue);
             self.update_instances(queue);
         }
@@ -637,7 +775,7 @@ impl<T> MenuScreen<state::Render, T> {
         }
 
         // Cheapo animation. This snaps the edge length to the closest interval.
-        if self.zoom_snap {
+        if self.zoom_snap && !(self.mouse_down || self.touch_down) {
             let (closest_zoom_index, closest_zoom) = self.closest_zoom();
 
             let target_zoom = if self.zoom_index == closest_zoom_index {

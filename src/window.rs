@@ -355,7 +355,10 @@ impl<T: 'static> Window<T> {
                 state,
                 button,
                 ..
-            } => self.on_mouse_input(device_id, state, button),
+            } => {
+                self.menu.on_mouse_input(device_id, state, button);
+                self.on_mouse_input(device_id, state, button);
+            }
             WindowEvent::TouchpadMagnify {
                 device_id,
                 delta,
@@ -380,7 +383,10 @@ impl<T: 'static> Window<T> {
                 axis,
                 value,
             } => self.on_axis_motion(device_id, axis, value),
-            WindowEvent::Touch(touch) => self.on_touch(touch),
+            WindowEvent::Touch(touch) => {
+                self.menu.on_touch(&touch);
+                self.on_touch(touch);
+            }
             WindowEvent::ThemeChanged(theme) => self.set_theme(theme),
             WindowEvent::Occluded(is_occluded) => self.on_occluded(is_occluded),
             WindowEvent::CloseRequested => {
@@ -547,7 +553,7 @@ impl<T: 'static> Window<T> {
 
         log::debug!("Cursor position: {:?}", self.uniform.cursor_position);
 
-        // update cursor velocity in pixels per second
+        // Update cursor velocity in pixels per second.
         let (old_instant, old_position) = self.old_cursor_pos;
 
         let mut delta_p = position;
@@ -557,15 +563,26 @@ impl<T: 'static> Window<T> {
 
         self.old_cursor_pos = (instant, position);
 
-        // euclidean distance traveled in pixels
+        // Euclidean distance traveled in pixels.
         let distance = (delta_p.x * delta_p.x + delta_p.y * delta_p.y).sqrt();
 
-        // todo: use distance
+        // TODO: Use distance.
+        let speed = distance / delta_t.as_secs_f64();
 
+        // Update the menu.
+        self.menu.on_cursor_moved(
+            device_id,
+            position.to_logical(self.scale_factor),
+            speed,
+            delta_p.y,
+            &self.config,
+        );
+
+        // If there is a stroke for this device, append to it.
         match self.strokes.entry(device_id) {
-            // there is no stroke for this device, ignore it.
-            hash_map::Entry::Vacant(_) => {}
-            // we have a stroke for this device, append to it.
+            // There is no stroke for this device, ignore it.
+            hash_map::Entry::Vacant(entry) => {}
+            // We have a stroke for this device, append to it.
             hash_map::Entry::Occupied(mut entry) => {
                 log::debug!("Appending to stroke: {:?}", position);
                 entry.get_mut().push((
@@ -590,7 +607,6 @@ impl<T: 'static> Window<T> {
     ) {
         log::debug!("Mouse wheel: {delta:?}");
 
-        // We should turn snapping off if the user scrolls.
         self.menu
             .on_mouse_wheel(delta, self.scale_factor, &self.config);
 
@@ -927,8 +943,8 @@ impl<T: 'static> Window<T> {
             // it's costly to change very single time edge_length, scroll_offset
             // or aspect_ratio changes.
 
-            // This adds a lot of command buffers to the encoder. Like most of
-            // this function, this belongs in a node of a material.
+            // This adds a lot of command buffers to the encoder.
+            // TODO: material system
             let mut bind_group_index = 0;
             let mut vertex_buffer_index = 0;
             for (gpu_mesh, material) in self
