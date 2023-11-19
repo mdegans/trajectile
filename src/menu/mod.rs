@@ -602,7 +602,7 @@ impl<T> MenuScreen<state::Render, T> {
         }
 
         if self.mouse_down {
-            self.selected_tile = self.closest_tile();
+            self.selected_tile = self.closest_row_tile_index();
         }
         // self.scroll_offset += wgpu_pos.data[1];
     }
@@ -620,7 +620,7 @@ impl<T> MenuScreen<state::Render, T> {
                 // scaling around origin and the number of columns changes
                 // and the y jumps and as a result the "camera" can end up in
                 // the blackness of the void.
-                self.focus = FocusOn::Center;
+                self.focus = FocusOn::Selected;
                 self.zoom_snap = false;
             }
             TouchPhase::Moved => {
@@ -672,21 +672,22 @@ impl<T> MenuScreen<state::Render, T> {
             (ElementState::Released, MouseButton::Left) => {
                 self.mouse_down = false;
                 self.focus = FocusOn::Selected;
-                self.selected_tile = self.closest_tile();
             }
             _ => {}
         }
     }
 
     // Closest tile to the center of the screen.
-    pub(crate) fn closest_tile(&self) -> u16 {
+    pub(crate) fn closest_row_tile_index(&self) -> u16 {
         let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
             / (self.n_cols as f32 + 1.0);
         let target_row = ((self.scroll_offset + border)
             / (self.uniform.edge_length + border))
             .round() as u16;
 
-        (target_row * self.n_cols as u16).min(self.menu.children.len() as u16)
+        (target_row * self.n_cols as u16)
+            .saturating_add(self.n_cols.into())
+            .min(self.menu.children.len() as u16)
     }
 
     /// On click, activate the tile at the position.
@@ -737,13 +738,19 @@ impl<T> MenuScreen<state::Render, T> {
                     * (self.menu.children.len() / self.n_cols as usize) as f32),
         );
 
-        self.selected_tile = self.closest_tile();
+        // This makes it so when we scroll, the selection follows, leaving
+        // a trail because of the fade effect.
+        let old_selected = self.selected_tile;
+        let row_offset = self.closest_row_tile_index();
+        let column = old_selected % self.n_cols as u16;
+        self.selected_tile = row_offset + column;
 
         if self.scroll_offset < 0.0 {
             // We are at the top of the menu. Snap to the top.
             self.focus = FocusOn::Center;
+            self.selected_tile = column;
         } else {
-            self.focus = FocusOn::Nothing;
+            self.focus = FocusOn::Selected;
         }
     }
 
@@ -834,9 +841,12 @@ impl<T> MenuScreen<state::Render, T> {
                 .saturating_sub(
                     self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
                 ),
-            FocusOn::Center => self.closest_tile() / self.n_cols as u16,
+            FocusOn::Center => {
+                self.closest_row_tile_index() / self.n_cols as u16
+            }
             FocusOn::Nothing => {
-                // Don't move the camera.
+                // Don't move the camera, so we skip the rest of the function.
+                // We do still need to update, so we return true.
                 return true;
             }
         };
@@ -870,7 +880,7 @@ impl<T> MenuScreen<state::Render, T> {
     fn update_instances(&mut self, queue: &wgpu::Queue) {
         // The start of the sliding window of 256 instances is the closest tile
         // to the center of the screen minus 127.
-        let start = self.closest_tile().saturating_sub(127);
+        let start = self.closest_row_tile_index().saturating_sub(127);
 
         // Infinite grid iterator starting at the start.
         let offsets = WGSL_BOUNDS
