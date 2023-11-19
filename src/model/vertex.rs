@@ -144,8 +144,8 @@ impl HasVertexStepMode for Vertex {
 pub struct Instance {
     /// RGBA Color of the tile.
     pub color: vec4<f32>,
-    /// Offset from the center of the tile.
-    pub offset_x_y: vec2<f32>,
+    /// X, Y offset for the tile. The transform is applied in the vertex shader.
+    pub tile_positions: vec2<f32>,
     /// UV offset for the tile.
     pub offset_u_v: vec2<f32>,
 }
@@ -158,7 +158,7 @@ impl Default for Instance {
                 state: PhantomData,
             },
             // Default physical position is off screen
-            offset_x_y: vec2 {
+            tile_positions: vec2 {
                 data: [-2.0, -2.0],
                 state: PhantomData,
             },

@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, num::NonZeroU8};
+use std::marker::PhantomData;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,6 @@ use crate::{
         point::{vec2, vec4},
         BBox,
     },
-    model::texture::atlas::SubTextureID,
     object::state,
 };
 

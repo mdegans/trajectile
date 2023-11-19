@@ -247,7 +247,7 @@ pub struct MenuScreen<S, T: 'static> {
     /// mapped to a [`Tile`].
     id_to_tile: [Option<core::num::NonZeroU16>; 256],
     /// Reverse mapping of [`Tile`] index to [`SubTextureID`].
-    tile_to_id: BTreeMap<u16, SubTextureID>,
+    tile_to_subtexture_id: BTreeMap<u16, SubTextureID>,
     /// Index of the selected tile in [`Menu::children`]. This is not to be
     /// confused with the instance index, which is a u8
     pub(crate) selected_tile: u16,
@@ -365,7 +365,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             id_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
             instance_to_tile: [0; 256],
-            tile_to_id: BTreeMap::new(),
+            tile_to_subtexture_id: BTreeMap::new(),
             focus: FocusOn::Selected,
             zoom_snap: true,
             speed: Ring::new(),
@@ -477,11 +477,12 @@ impl<T> MenuScreen<state::Render, T> {
 
         for (i, instance) in self.instances.iter().enumerate() {
             let bbx = BBox::from_min_max(
-                instance.offset_x_y,
+                instance.tile_positions,
                 vec2 {
                     data: [
-                        instance.offset_x_y.data[0] + self.uniform.edge_length,
-                        instance.offset_x_y.data[1]
+                        instance.tile_positions.data[0]
+                            + self.uniform.edge_length,
+                        instance.tile_positions.data[1]
                             + self.uniform.edge_length
                                 * self.uniform.aspect_ratio,
                     ],
@@ -514,7 +515,9 @@ impl<T> MenuScreen<state::Render, T> {
         // We send the image to the atlas to be uploaded to the GPU and get back
         // a SubTextureID where the image will be uploaded.
         if let Ok(subtexture_id) = self.atlas.put_image(image, Some(label)) {
-            if let Some(old_id) = self.tile_to_id.insert(index, subtexture_id) {
+            if let Some(old_id) =
+                self.tile_to_subtexture_id.insert(index, subtexture_id)
+            {
                 // This should not be possible because we remove the old id
                 // before adding the new one.
                 panic!(
@@ -738,8 +741,8 @@ impl<T> MenuScreen<state::Render, T> {
                     * (self.menu.children.len() / self.n_cols as usize) as f32),
         );
 
-        // This makes it so when we scroll, the selection follows, leaving
-        // a trail because of the fade effect.
+        // This makes it so when we scroll, the selection follows, leaving a
+        // trail because of the fade effect.
         let old_selected = self.selected_tile;
         let row_offset = self.closest_row_tile_index();
         let column = old_selected % self.n_cols as u16;
@@ -882,31 +885,46 @@ impl<T> MenuScreen<state::Render, T> {
         // to the center of the screen minus 127.
         let start = self.closest_row_tile_index().saturating_sub(127);
 
+        // Default any old instances (off screen). If this isn't done, at the
+        // end of the menu there will be graphical artifacts due to stale data
+        // in the instance buffer.
+        for instance in &mut self.instances {
+            *instance = Instance::default();
+        }
+
         // Infinite grid iterator starting at the start.
-        let offsets = WGSL_BOUNDS
+        let offsets_x_y = WGSL_BOUNDS
             .grid(self.uniform.edge_length, start)
             .map(|bbx| bbx.min);
 
         // Tiles, starting at start.
         let tiles = self.menu.children[start as usize..].iter();
+        let tiles_offsets_x_y = tiles.zip(offsets_x_y);
+
+        let enumerated_instances = (0..u8::MAX).zip(self.instances.iter_mut());
+        let enumerated_tiles =
+            (start..self.menu.children.len() as u16).zip(tiles_offsets_x_y);
 
         // Update the 256 instances with their corresponding tile and offset.
-        for (i, ((offset_x_y, tile), instance)) in
-            (0..u8::MAX).zip(offsets.zip(tiles).zip(self.instances.iter_mut()))
+        for (
+            (instance_index, instance),
+            (current_tile_index, (tile, tile_position)),
+        ) in enumerated_instances.zip(enumerated_tiles)
         {
-            let current_tile_index = i as u16 + start;
-
             // Update the mapping of instance index to tile index.
-            self.instance_to_tile[i as usize] = current_tile_index;
+            self.instance_to_tile[instance_index as usize] = current_tile_index;
 
             // Update the instance position offset.
-            instance.offset_x_y.data[0] = offset_x_y[0];
-            instance.offset_x_y.data[1] = (offset_x_y[1] + self.scroll_offset)
+            instance.tile_positions.data[0] = tile_position[0];
+            instance.tile_positions.data[1] = (tile_position[1]
+                + self.scroll_offset)
                 * self.uniform.aspect_ratio;
 
             // Update the instance UV offset if the tile has an associated
             // texture.
-            if let Some(id) = self.tile_to_id.get(&current_tile_index) {
+            if let Some(id) =
+                self.tile_to_subtexture_id.get(&current_tile_index)
+            {
                 // Tile has associated texture. Set the UV offset.
                 instance.offset_u_v = id.uv().min;
             } else {
@@ -920,7 +938,7 @@ impl<T> MenuScreen<state::Render, T> {
             // The `highlight` is added to the color.
             // TODO overlay the highlight on top of the image. Add will cause
             // clipping, although we might allow it on HDR displays.
-            let highlight = &mut self.highlight[i as usize];
+            let highlight = &mut self.highlight[instance_index as usize];
 
             // Set the highlight of the tile.
             if self.selected_tile != current_tile_index {
