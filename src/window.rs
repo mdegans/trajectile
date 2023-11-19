@@ -849,14 +849,14 @@ impl<T: 'static> Window<T> {
     ) -> Result<ControlFlow, wgpu::SurfaceError> {
         if self.occluded {
             // This is a hack because while occlusion is detected propertly,
-            // returning `ControlFlow::Poll` doesn't seem to yield the thread
+            // returning `ControlFlow::Wait` doesn't seem to yield the thread
             // for whatever reason, so the event loop spins and uses 100% CPU.
             std::thread::sleep(Duration::from_millis(100));
             // What I really want to do is block until we're revealed again,
             // but I haven't found a way to do that, but for w this is fine.
             //
             // Does not appear to wait until the next event:
-            // return Ok(ControlFlow::Poll);
+            // return Ok(ControlFlow::Wait);
         }
 
         if self.frame_num % 120 == 0 {
@@ -1032,6 +1032,6 @@ impl<T: 'static> Window<T> {
         // where it is and it's not here. That's not the Macbook issue, but it's
         // the reason why assignment to `control_flow` will have to change in
         // the call to `event_loop.run` way way above.
-        Ok(ControlFlow::Poll)
+        Ok(ControlFlow::Wait)
     }
 }

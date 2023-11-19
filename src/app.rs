@@ -264,7 +264,7 @@ impl<T> AppState<T> {
             }
         };
 
-        ControlFlow::Poll
+        ControlFlow::Wait
     }
 }
 
@@ -383,7 +383,7 @@ impl<T> App<T> {
                     );
 
                     // Wait for the next event.
-                    ControlFlow::Poll
+                    ControlFlow::Wait
                 }
                 winit::event::Event::RedrawRequested(_) => {
                     // we don't count this as an event for the purposes of
@@ -407,9 +407,9 @@ impl<T> App<T> {
 
                     // RedrawRequested should be the next event, so we'll
                     // continue to the next event.
-                    ControlFlow::Poll
+                    ControlFlow::Wait
                 }
-                _ => ControlFlow::Poll,
+                _ => ControlFlow::Wait,
             }
         });
     }
