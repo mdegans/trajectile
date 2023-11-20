@@ -236,14 +236,14 @@ pub struct MenuScreen<S, T: 'static> {
     /// Map of [`SubTextureId::index`] to [`SubTexture`]. If the entry for a
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`SubTexture`].
-    id_to_subtexture: [Option<SubTexture<T>>; 256],
+    instance_to_subtexture: [Option<SubTexture<T>>; 256],
     /// Map of instance index to tile index.
     instance_to_tile: [u16; 256],
     focus: FocusOn,
     /// Map of [`SubTextureID::index`] to [`Tile`] index. If the entry for a
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`Tile`].
-    subtexture_index_to_tile: [Option<u16>; 256],
+    subtexture_id_to_tile: [Option<u16>; 256],
     /// Reverse mapping of [`Tile`] index to [`SubTextureID`].
     tile_to_subtexture_id: BTreeMap<u16, SubTextureID>,
     /// Index of the selected tile in [`Menu::children`]. This is not to be
@@ -253,8 +253,6 @@ pub struct MenuScreen<S, T: 'static> {
     pub(crate) zoom_snap: bool,
     /// Pin the mouse to the menu.
     pub(crate) mouse_down: bool,
-    /// Touch down.
-    pub(crate) touch_down: bool,
     /// The zoom snap points, which are intervals between snap points.
     zoom_intervals: Vec<f32>,
     /// The index of the current zoom level.
@@ -301,14 +299,14 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
                     | wgpu::BufferUsages::COPY_DST,
             });
 
-        // Calculate intervals between snap points.
+        // Calculate intervals between zoom limits.
         let zoom_intervals = ZOOM_LIMITS
             .windows(2)
             .map(|win| (win[0] + win[1]) / 2.0)
             .collect();
 
         // This is a 4096x4096 texture that passes around unique UV coordinates
-        // called SubTextureIDs. The SubTextureIDs are used to map a tile to a
+        // called `SubTexture`s. The SubTextureIDs are used to map a tile to a
         // SubTexture. The SubTexture is then used to render the tile.
         let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
 
@@ -334,6 +332,12 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
                             continue;
                         }
                     };
+                    // FIXME(mdegans): Using the tile index to identify the
+                    // image is fragile. If the menu changes, the indices will
+                    // be invalidated, but an image might be loading at the
+                    // time leading to a crash. Test, find where that happens,
+                    // and change the `unwrap` to an `ok` or whatever. In this
+                    // case the image should be dropped.
                     to_event_loop
                         .send_event(crate::app::Event::ImageLoaded {
                             index: tile_index,
@@ -359,8 +363,8 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             proxy,
             load_queue,
             load_thread: Some(load_thread),
-            id_to_subtexture: std::array::from_fn(|_| None),
-            subtexture_index_to_tile: std::array::from_fn(|_| None),
+            instance_to_subtexture: std::array::from_fn(|_| None),
+            subtexture_id_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
             instance_to_tile: [0; 256],
             tile_to_subtexture_id: BTreeMap::new(),
@@ -368,7 +372,6 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             zoom_snap: true,
             speed: Ring::new(),
             mouse_down: false,
-            touch_down: false,
             zoom_intervals,
             zoom_index: 2,
             instance_buffer,
@@ -537,12 +540,12 @@ impl<T> MenuScreen<state::Render, T> {
 
             // There should be nothing in the id_to_subtexture array at the
             // index of the subtexture id (always 0-255).
-            debug_assert!(self.id_to_subtexture
+            debug_assert!(self.instance_to_subtexture
                 [subtexture_id.index() as usize]
                 .is_none());
 
             // Update the mapping from SubTextureID to Tile index.
-            self.subtexture_index_to_tile[subtexture_id.index() as usize] =
+            self.subtexture_id_to_tile[subtexture_id.index() as usize] =
                 Some(index);
         } else {
             log::error!("Not enough space in atlas for image: {err_label}");
@@ -557,7 +560,7 @@ impl<T> MenuScreen<state::Render, T> {
         // Index of the subtexture from 0 to 255.
         let subtexture_index = subtexture.id.index() as usize;
         if let Some(old) =
-            self.id_to_subtexture[subtexture_index].replace(subtexture)
+            self.instance_to_subtexture[subtexture_index].replace(subtexture)
         {
             // This should not be possible because the atlas ensure that the
             // subtexture's ids are unique (although the id itself is Copy).
@@ -566,7 +569,7 @@ impl<T> MenuScreen<state::Render, T> {
         // Unwrap should panic if there is no subtexture index here because we
         // set it above in `on_image_loaded`.
         let tile_index =
-            self.subtexture_index_to_tile[subtexture_index].unwrap() as usize;
+            self.subtexture_id_to_tile[subtexture_index].unwrap() as usize;
 
         // Update the tile's image.
         self.menu
@@ -586,7 +589,7 @@ impl<T> MenuScreen<state::Render, T> {
         // All Subtextures must return to the Atlas before we exit
         // (or else we'll panic). We need to call this directly because
         // we will not get another iteration of the event loop (?).
-        for entry in &mut self.id_to_subtexture {
+        for entry in &mut self.instance_to_subtexture {
             if let Some(sub_texture) = entry.take() {
                 self.atlas.free(sub_texture)
             }
@@ -825,7 +828,7 @@ impl<T> MenuScreen<state::Render, T> {
         }
 
         // Zoom snap animation.
-        if self.zoom_snap && !(self.mouse_down || self.touch_down) {
+        if self.zoom_snap {
             let (closest_zoom_index, closest_zoom) = self.closest_zoom();
 
             // The target zoom is the closest zoom interval.
@@ -845,7 +848,7 @@ impl<T> MenuScreen<state::Render, T> {
             );
         }
 
-        // Center the camera on the selected tile.
+        // The target tile to center on.
         let target_tile: u16 = match self.focus {
             FocusOn::Selected => (self.selected_tile / self.n_cols as u16)
                 // This puts the tile closer to the center of the screen and it
@@ -891,8 +894,10 @@ impl<T> MenuScreen<state::Render, T> {
         let end = start
             .saturating_add(255)
             .min(self.menu.children.len().try_into().unwrap());
+        debug_assert!(end - start <= u8::MAX as u16);
 
-        // Clear any stale instances outside of the sliding window
+        // Clear any stale instances outside of the sliding window. This is only
+        // needed at the end.
         for instance in &mut self.instances[(end - start) as usize..] {
             *instance = Instance::default();
         }
@@ -902,9 +907,9 @@ impl<T> MenuScreen<state::Render, T> {
             .grid(self.uniform.edge_length, start)
             .map(|bbx| bbx.min);
 
-        // The tiles in the menu starting at the start of the sliding window.
-        // We also zip the tiles with the offsets since we need both.
-        let tiles = self.menu.children[start as usize..].iter();
+        // The tiles in the menu starting at the start of the sliding window. We
+        // also zip the tiles with the offsets since we need both.
+        let tiles = self.menu.children[start as usize..end as usize].iter();
         let tiles_offsets_x_y = tiles.zip(offsets_x_y);
 
         // Enumerate the instances and tiles, since we need their indices.
@@ -912,29 +917,25 @@ impl<T> MenuScreen<state::Render, T> {
         let enumerated_tiles =
             (start..self.menu.children.len() as u16).zip(tiles_offsets_x_y);
 
-        // Update the 256 instances with their corresponding tile and offset.
-        for (
-            (instance_index, instance),
-            (current_tile_index, (tile, tile_position)),
-        ) in enumerated_instances.zip(enumerated_tiles)
+        // Update the <= 256 instances with their corresponding tile and offset.
+        for ((instance_index, instance), (tile_index, (tile, tile_position))) in
+            enumerated_instances.zip(enumerated_tiles)
         {
             // Update the mapping of instance index to tile index.
-            self.instance_to_tile[instance_index as usize] = current_tile_index;
+            self.instance_to_tile[instance_index as usize] = tile_index;
+
+            // Update the instance UV offset if the tile has an associated
+            // texture.
+            if let Some(id) = self.tile_to_subtexture_id.get(&tile_index) {
+                // Tile has associated texture. Set the UV offset.
+                instance.offset_u_v = id.uv().min;
+            }
 
             // Update the instance position offset.
             instance.tile_positions.data[0] = tile_position[0];
             instance.tile_positions.data[1] = (tile_position[1]
                 + self.camera_y_offset)
                 * self.uniform.aspect_ratio;
-
-            // Update the instance UV offset if the tile has an associated
-            // texture.
-            if let Some(id) =
-                self.tile_to_subtexture_id.get(&current_tile_index)
-            {
-                // Tile has associated texture. Set the UV offset.
-                instance.offset_u_v = id.uv().min;
-            }
 
             // Set the color of the tile.
             instance.color = tile.color();
@@ -945,7 +946,7 @@ impl<T> MenuScreen<state::Render, T> {
             let highlight = &mut self.highlight[instance_index as usize];
 
             // Set the highlight of the tile.
-            if self.selected_tile != current_tile_index {
+            if self.selected_tile != tile_index {
                 // Not selected, fade out.
                 *highlight *= 0.9;
             } else {
@@ -991,7 +992,7 @@ impl<T> MenuScreen<state::Render, T> {
     /// current.
     fn closest_zoom(&self) -> (usize, f32) {
         self.zoom_intervals.iter().enumerate().fold(
-            (0, 0.0),
+            (0, self.zoom_intervals[0]),
             |(closest_i, closest_len), (i, len)| {
                 if (self.uniform.edge_length - closest_len).abs()
                     > (self.uniform.edge_length - len).abs()
