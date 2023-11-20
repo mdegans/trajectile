@@ -1,6 +1,5 @@
 use bytemuck::{Pod, Zeroable};
 use image::DynamicImage;
-use num::{Num, NumCast};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 use winit::{
@@ -15,7 +14,6 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     iter::Sum,
-    num::NonZeroU16,
     ops::{Add, Div},
     path::PathBuf,
 };
@@ -219,7 +217,7 @@ pub struct MenuScreen<S, T: 'static> {
     /// Current number of columns.
     pub(crate) n_cols: u8,
     /// Mouse/whatever scroll offset.
-    pub(crate) scroll_offset: f32,
+    pub(crate) camera_y_offset: f32,
     /// Cpu side uniform struct.
     pub(crate) uniform: MenuUniform,
     /// Gpu side uniform buffer.
@@ -245,7 +243,7 @@ pub struct MenuScreen<S, T: 'static> {
     /// Map of [`SubTextureID::index`] to [`Tile`] index. If the entry for a
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`Tile`].
-    id_to_tile: [Option<core::num::NonZeroU16>; 256],
+    subtexture_index_to_tile: [Option<u16>; 256],
     /// Reverse mapping of [`Tile`] index to [`SubTextureID`].
     tile_to_subtexture_id: BTreeMap<u16, SubTextureID>,
     /// Index of the selected tile in [`Menu::children`]. This is not to be
@@ -351,7 +349,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
         });
 
         MenuScreen {
-            scroll_offset: 0.0,
+            camera_y_offset: 0.0,
             menu,
             n_cols: ((2.0 / uniform.edge_length) as u16).try_into().unwrap(),
             uniform,
@@ -362,7 +360,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             load_queue,
             load_thread: Some(load_thread),
             id_to_subtexture: std::array::from_fn(|_| None),
-            id_to_tile: std::array::from_fn(|_| None),
+            subtexture_index_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
             instance_to_tile: [0; 256],
             tile_to_subtexture_id: BTreeMap::new(),
@@ -450,8 +448,18 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Select the tile by *instance* index (0-255).
     fn select_by_instance(&mut self, index: u8) -> &Tile {
-        self.selected_tile = self.instance_to_tile[index as usize];
-        self.on_selection_change();
+        self.select_by_tile(self.instance_to_tile[index as usize])
+    }
+
+    /// Select the tile by *tile* index (0-menu.children.len())
+    fn select_by_tile(&mut self, mut index: u16) -> &Tile {
+        debug_assert!(self.menu.children.len() <= u16::MAX as usize + 1);
+        index = index.min((self.menu.children.len() - 1) as u16);
+        let old_index = self.selected_tile;
+        self.selected_tile = index;
+        if old_index != self.selected_tile {
+            self.on_selection_change();
+        }
         &mut self.menu.children[self.selected_tile as usize]
     }
 
@@ -471,11 +479,13 @@ impl<T> MenuScreen<state::Render, T> {
         // FIXME: The positions are offset by 1.0 because it's wrong by 1.0
         // somewhere else (likely in multiple places). There are three different
         // coordinate systems in this app: wgpu, uv, and pixel (of which there
-        // is logical and physical). Cleanup is required.
+        // is logical and physical). Cleanup is required. If the number of
+        // instances grows, we should do binary search, but for now, linear
+        // search is likely faster.
         position.data[0] += 1.0;
         position.data[1] -= 1.0 - self.uniform.edge_length;
 
-        for (i, instance) in self.instances.iter().enumerate() {
+        for (i, instance) in (0..u8::MAX).zip(self.instances.iter()) {
             let bbx = BBox::from_min_max(
                 instance.tile_positions,
                 vec2 {
@@ -483,8 +493,7 @@ impl<T> MenuScreen<state::Render, T> {
                         instance.tile_positions.data[0]
                             + self.uniform.edge_length,
                         instance.tile_positions.data[1]
-                            + self.uniform.edge_length
-                                * self.uniform.aspect_ratio,
+                            + self.uniform.edge_length,
                     ],
                     state: std::marker::PhantomData::<state::Good>,
                 },
@@ -492,7 +501,7 @@ impl<T> MenuScreen<state::Render, T> {
             .unwrap();
 
             if bbx.contains(&position) {
-                self.activate_by_instance(i.try_into().unwrap());
+                self.activate_by_instance(i);
                 return;
             }
         }
@@ -526,15 +535,15 @@ impl<T> MenuScreen<state::Render, T> {
                 );
             }
 
-            // There should be nothing in the id_to_subtexture arrya at the
+            // There should be nothing in the id_to_subtexture array at the
             // index of the subtexture id (always 0-255).
             debug_assert!(self.id_to_subtexture
                 [subtexture_id.index() as usize]
                 .is_none());
 
             // Update the mapping from SubTextureID to Tile index.
-            self.id_to_tile[subtexture_id.index() as usize] =
-                NonZeroU16::new(index);
+            self.subtexture_index_to_tile[subtexture_id.index() as usize] =
+                Some(index);
         } else {
             log::error!("Not enough space in atlas for image: {err_label}");
         }
@@ -546,19 +555,23 @@ impl<T> MenuScreen<state::Render, T> {
         image: DynamicImage,
     ) {
         // Index of the subtexture from 0 to 255.
-        let i = subtexture.id.index() as usize;
-        if let Some(old) = self.id_to_subtexture[i].replace(subtexture) {
+        let subtexture_index = subtexture.id.index() as usize;
+        if let Some(old) =
+            self.id_to_subtexture[subtexture_index].replace(subtexture)
+        {
             // This should not be possible because the atlas ensure that the
             // subtexture's ids are unique (although the id itself is Copy).
             panic!("subtexture already mapped: {:?}", old.id)
         }
-        // Index of the associated tile from 1 to 65535.
-        let i = self.id_to_tile[i].unwrap().get() as usize;
+        // Unwrap should panic if there is no subtexture index here because we
+        // set it above in `on_image_loaded`.
+        let tile_index =
+            self.subtexture_index_to_tile[subtexture_index].unwrap() as usize;
 
         // Update the tile's image.
         self.menu
             .children
-            .get_mut(i)
+            .get_mut(tile_index)
             .map(|tile| tile.set_image(image));
     }
 
@@ -582,8 +595,8 @@ impl<T> MenuScreen<state::Render, T> {
 
     pub(crate) fn on_cursor_moved(
         &mut self,
-        device_id: DeviceId,
-        position: LogicalPosition<f32>,
+        _device_id: DeviceId,
+        _position: LogicalPosition<f32>,
         speed: f64,
         delta_y: f64,
         config: &wgpu::SurfaceConfiguration,
@@ -594,20 +607,24 @@ impl<T> MenuScreen<state::Render, T> {
 
         self.speed.push(speed);
 
-        if self.mouse_down | self.touch_down {
+        if self.mouse_down {
+            // Drag scroll with mouse
             let relative_scroll = delta_y / config.height as f64;
             let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
                 / (self.n_cols as f32 + 1.0);
-            self.scroll_offset -= (relative_scroll * 24.0) as f32
+            self.camera_y_offset -= (relative_scroll * 24.0) as f32
                 * (self.uniform.edge_length + border);
+
+            let column = self.selected_tile % self.n_cols as u16;
+
+            // FIXME(mdegans): This works, but can cause a brief artifact in the
+            // highlight in some cases. If you click and there is a flash on
+            // some adjacent tile, this is why. I can't think of a better option
+            // at the moment.
+            self.select_by_tile(self.closest_row_tile_index() + column);
 
             log::info!("Cursor speed: {}", self.speed.average());
         }
-
-        if self.mouse_down {
-            self.selected_tile = self.closest_row_tile_index();
-        }
-        // self.scroll_offset += wgpu_pos.data[1];
     }
 
     pub(crate) fn on_touchpad_magnify(
@@ -619,34 +636,22 @@ impl<T> MenuScreen<state::Render, T> {
         log::debug!("Touchpad magnify: {:?}", delta);
         match phase {
             TouchPhase::Started => {
-                // we want to turn snapping on, since for the moment, we're
-                // scaling around origin and the number of columns changes
-                // and the y jumps and as a result the "camera" can end up in
-                // the blackness of the void.
+                // When zooming in, we want to maintain focus on the selected
+                // tile.
+                // FIXME(mdegans): Focus is correct but the animation gets
+                // faster and faster the more one progresses down the menu
+                // (because the columns change which causes a larger change
+                // in tile position the more there are).
                 self.focus = FocusOn::Selected;
+                // We want to turn zoom snapping off since otherwise it will
+                // "fight" the user input.
                 self.zoom_snap = false;
             }
             TouchPhase::Moved => {
-                let old = self.uniform.edge_length;
-                self.uniform.edge_length += delta as f32;
-                self.uniform.edge_length =
-                    self.uniform.edge_length.min(1.0).max(0.25);
-                if old != self.uniform.edge_length {
-                    // This changes the number of columns. It only needs to
-                    // change when the edge length changes (so far) and the edge
-                    // length only changes here (so far). And in render.
-                    self.n_cols =
-                        // 2.0 because it's the width of the window in
-                        // normalized device coordinates.
-                        ((2.0 / self.uniform.edge_length) as u32).try_into().unwrap();
-                    log::info!(
-                        "Touchpad magnify change: Columns: {:?} Edge length; {:?}",
-                        self.n_cols,
-                        self.uniform.edge_length
-                    );
-                }
+                self.set_edge_length(self.uniform.edge_length + delta as f32);
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
+                // On release, we snap to the closest zoom.
                 self.zoom_index = self.closest_zoom().0;
                 self.zoom_snap = true;
             }
@@ -659,7 +664,7 @@ impl<T> MenuScreen<state::Render, T> {
 
     pub(crate) fn on_mouse_input(
         &mut self,
-        device_id: DeviceId,
+        _device_id: DeviceId,
         state: ElementState,
         button: MouseButton,
     ) {
@@ -670,10 +675,13 @@ impl<T> MenuScreen<state::Render, T> {
         match (state, button) {
             (ElementState::Pressed, MouseButton::Left) => {
                 self.mouse_down = true;
+                // Focus should be on nothing since otherwise the animation
+                // will "fight" the user.
                 self.focus = FocusOn::Nothing;
             }
             (ElementState::Released, MouseButton::Left) => {
                 self.mouse_down = false;
+                // Focus on the selected tile.
                 self.focus = FocusOn::Selected;
             }
             _ => {}
@@ -683,8 +691,9 @@ impl<T> MenuScreen<state::Render, T> {
     // Closest tile to the center of the screen.
     pub(crate) fn closest_row_tile_index(&self) -> u16 {
         let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
+            // the +1.0 is for the final border, since n_borders = n_cols + 1
             / (self.n_cols as f32 + 1.0);
-        let target_row = ((self.scroll_offset + border)
+        let target_row = ((self.camera_y_offset + border)
             / (self.uniform.edge_length + border))
             .round() as u16;
 
@@ -696,7 +705,7 @@ impl<T> MenuScreen<state::Render, T> {
     /// On click, activate the tile at the position.
     pub(crate) fn on_click(
         &mut self,
-        device: DeviceId,
+        _device: DeviceId,
         position: LogicalPosition<f32>,
         config: &wgpu::SurfaceConfiguration,
     ) {
@@ -721,40 +730,38 @@ impl<T> MenuScreen<state::Render, T> {
         config: &wgpu::SurfaceConfiguration,
     ) {
         match delta {
-            MouseScrollDelta::LineDelta(_, down) => {
-                self.scroll_offset -= down / 256.0 * scale_factor as f32;
+            MouseScrollDelta::LineDelta(_right, down) => {
+                self.camera_y_offset -= down / 256.0 * scale_factor as f32;
+                // TODO(mdegans): `right` might move the selection left or
+                // right. There is also no reason we can't do a horizontal
+                // orientation as well with some transition effects.
             }
             MouseScrollDelta::PixelDelta(physical_position) => {
                 let pos: LogicalPosition<f32> =
                     physical_position.to_logical(scale_factor);
 
-                self.scroll_offset -= (pos.y / config.height as f32) * 2.0;
+                self.camera_y_offset -= (pos.y / config.height as f32) * 2.0;
             }
         };
 
         let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
             / (self.n_cols as f32 + 1.0);
 
-        self.scroll_offset = self.scroll_offset.min(
-            border
-                + ((self.uniform.edge_length + border)
-                    * (self.menu.children.len() / self.n_cols as usize) as f32),
-        );
+        let lower_limit = (self.uniform.edge_length + border)
+            * (self.menu.children.len() / self.n_cols as usize) as f32
+            + border;
+
+        self.camera_y_offset = self.camera_y_offset.min(lower_limit);
 
         // This makes it so when we scroll, the selection follows, leaving a
         // trail because of the fade effect.
-        let old_selected = self.selected_tile;
+        let column = self.selected_tile % self.n_cols as u16;
         let row_offset = self.closest_row_tile_index();
-        let column = old_selected % self.n_cols as u16;
-        self.selected_tile = row_offset + column;
+        self.select_by_tile(row_offset + column);
 
-        if self.scroll_offset < 0.0 {
-            // We are at the top of the menu. Snap to the top.
-            self.focus = FocusOn::Center;
-            self.selected_tile = column;
-        } else {
-            self.focus = FocusOn::Selected;
-        }
+        // On scroll, the focus should still snap to selected. It doesn't fight
+        // the user enough to matter and results in a nice snapping animation.
+        self.focus = FocusOn::Selected;
     }
 
     /// Update the menu. This should be called once per frame.
@@ -766,9 +773,17 @@ impl<T> MenuScreen<state::Render, T> {
         }
     }
 
+    /// Set the edge length (zoom, more or less)
+    pub fn set_edge_length(&mut self, len: f32) {
+        self.uniform.edge_length = len.min(1.0).max(0.25);
+        // Anytime the edge length changes, the number of columns also changes.
+        self.n_cols = ((2.0 / self.uniform.edge_length) as u32 as u8)
+            .min(8)
+            .max(2);
+    }
+
     /// Update animation one tick. Returns true if there is any visibility left
     /// and buffers need to be updated.
-
     // FIXME: the speed of these animations depends on the display refresh. If
     // vsync is off, the animation may be unusably fast. If vsync is on, the
     // animation may be too slow. A timer would be the obvious fix, but there
@@ -796,21 +811,24 @@ impl<T> MenuScreen<state::Render, T> {
                 self.uniform.visibility = 1.0 - inverse;
                 debug_assert!(self.uniform.visibility >= 0.0);
             }
+            // Fully visible.
         } else {
             if self.uniform.visibility > 0.0 {
                 // Fading out
                 self.uniform.visibility *= 0.9;
                 debug_assert!(self.uniform.visibility <= 1.0);
             } else {
-                // No visibility left. The menu is invisible.
+                // No visibility left. The menu is invisible. There is nothing
+                // to animate so we can return right here.
                 return false;
             }
         }
 
-        // Cheapo animation. This snaps the edge length to the closest interval.
+        // Zoom snap animation.
         if self.zoom_snap && !(self.mouse_down || self.touch_down) {
             let (closest_zoom_index, closest_zoom) = self.closest_zoom();
 
+            // The target zoom is the closest zoom interval.
             let target_zoom = if self.zoom_index == closest_zoom_index {
                 // The target is unchanged.
                 closest_zoom
@@ -821,22 +839,14 @@ impl<T> MenuScreen<state::Render, T> {
                 self.zoom_intervals[self.zoom_index]
             };
 
-            // This bit here does the actual animation. Each tick we get closer
-            // to the target zoom by about 1/16th of the distance. 120hz is the
-            // display refresh this was written on, so it must be adjusted in
-            // the future.
-            self.uniform.edge_length =
-                ((self.uniform.edge_length * 15.0) + target_zoom) / 16.0;
+            // Each tick the edge length gets closer to the target zoom.
+            self.set_edge_length(
+                ((self.uniform.edge_length * 15.0) + target_zoom) / 16.0,
+            );
         }
 
-        // This must be calculated after the edge length is animated but before
-        // the centering animation below.
-        self.n_cols = ((2.0 / self.uniform.edge_length) as u32 as u8)
-            .min(8)
-            .max(2);
-
         // Center the camera on the selected tile.
-        let target_row: u16 = match self.focus {
+        let target_tile: u16 = match self.focus {
             FocusOn::Selected => (self.selected_tile / self.n_cols as u16)
                 // This puts the tile closer to the center of the screen and it
                 // works at all zoom levels. It's not centered, but centered
@@ -844,9 +854,6 @@ impl<T> MenuScreen<state::Render, T> {
                 .saturating_sub(
                     self.n_cols.ilog2().saturating_sub(1).try_into().unwrap(),
                 ),
-            FocusOn::Center => {
-                self.closest_row_tile_index() / self.n_cols as u16
-            }
             FocusOn::Nothing => {
                 // Don't move the camera, so we skip the rest of the function.
                 // We do still need to update, so we return true.
@@ -857,16 +864,13 @@ impl<T> MenuScreen<state::Render, T> {
         let border = (WGSL_BOUNDS.width() % self.uniform.edge_length)
             / (self.n_cols as f32 + 1.0);
         let target_offset =
-            (self.uniform.edge_length + border) * target_row as f32;
+            (self.uniform.edge_length + border) * target_tile as f32;
 
-        // Each tick we get closer to the target offset by about 1/4th of
-        // the distance. This will also need to be adjusted for refresh
-        // rate.
-        let mut distance = self.scroll_offset;
-        self.scroll_offset = ((self.scroll_offset * 3.0) + target_offset) / 4.0;
-        distance -= self.scroll_offset;
-        self.uniform.y_blur = (distance / 2.0).abs();
+        // Each tick we get closer to the target position.
+        self.camera_y_offset =
+            ((self.camera_y_offset * 15.0) + target_offset) / 16.0;
 
+        // Buffers need to be updated.
         true
     }
 
@@ -884,11 +888,12 @@ impl<T> MenuScreen<state::Render, T> {
         // The start of the sliding window of 256 instances is the closest tile
         // to the center of the screen minus 127.
         let start = self.closest_row_tile_index().saturating_sub(127);
+        let end = start
+            .saturating_add(255)
+            .min(self.menu.children.len().try_into().unwrap());
 
-        // Default any old instances (off screen). If this isn't done, at the
-        // end of the menu there will be graphical artifacts due to stale data
-        // in the instance buffer.
-        for instance in &mut self.instances {
+        // Clear any stale instances outside of the sliding window
+        for instance in &mut self.instances[(end - start) as usize..] {
             *instance = Instance::default();
         }
 
@@ -897,10 +902,12 @@ impl<T> MenuScreen<state::Render, T> {
             .grid(self.uniform.edge_length, start)
             .map(|bbx| bbx.min);
 
-        // Tiles, starting at start.
+        // The tiles in the menu starting at the start of the sliding window.
+        // We also zip the tiles with the offsets since we need both.
         let tiles = self.menu.children[start as usize..].iter();
         let tiles_offsets_x_y = tiles.zip(offsets_x_y);
 
+        // Enumerate the instances and tiles, since we need their indices.
         let enumerated_instances = (0..u8::MAX).zip(self.instances.iter_mut());
         let enumerated_tiles =
             (start..self.menu.children.len() as u16).zip(tiles_offsets_x_y);
@@ -917,7 +924,7 @@ impl<T> MenuScreen<state::Render, T> {
             // Update the instance position offset.
             instance.tile_positions.data[0] = tile_position[0];
             instance.tile_positions.data[1] = (tile_position[1]
-                + self.scroll_offset)
+                + self.camera_y_offset)
                 * self.uniform.aspect_ratio;
 
             // Update the instance UV offset if the tile has an associated
@@ -927,9 +934,6 @@ impl<T> MenuScreen<state::Render, T> {
             {
                 // Tile has associated texture. Set the UV offset.
                 instance.offset_u_v = id.uv().min;
-            } else {
-                // Tile has no associated texture. Set the UV offset to zero.
-                instance.offset_u_v = vec2::zeroed();
             }
 
             // Set the color of the tile.
@@ -983,8 +987,8 @@ impl<T> MenuScreen<state::Render, T> {
         )
     }
 
-    /// Get the closest zoom interval and edge length to the current edge
-    /// length.
+    /// Get the closest zoom interval index and value (edge length) to the
+    /// current.
     fn closest_zoom(&self) -> (usize, f32) {
         self.zoom_intervals.iter().enumerate().fold(
             (0, 0.0),
@@ -1008,7 +1012,6 @@ impl<T> MenuScreen<state::Render, T> {
 
 #[derive(Debug, PartialEq)]
 enum FocusOn {
-    Center,
     Nothing,
     Selected,
 }

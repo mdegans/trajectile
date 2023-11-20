@@ -610,7 +610,7 @@ impl<T: 'static> Window<T> {
         self.menu
             .on_mouse_wheel(delta, self.scale_factor, &self.config);
 
-        log::debug!("Scroll offset: {:?}", self.menu.scroll_offset)
+        log::debug!("Scroll offset: {:?}", self.menu.camera_y_offset)
     }
 
     fn on_mouse_input(
