@@ -12,6 +12,9 @@ use crate::{
 
 use super::Texture;
 
+const TEST_PATTERN: &[u8] =
+    include_bytes!("../../../assets/4096_test_pattern.png");
+
 /// Subdivisions of the [`Atlas::texture`] in both the x and y directions.
 const TEX_SUBDIVS: u8 = 16;
 const SUBDIV_WIDTH_PIXELS: u32 = TEX_SUBDIVS as u32 * TEX_SUBDIVS as u32;
@@ -352,6 +355,20 @@ pub enum AllocationError<T> {
 }
 
 impl<T> Atlas<T> {
+    /// Create a new [`Atlas`] preloaded with a test pattern.
+    pub fn new_test_pattern(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
+    ) -> Self {
+        Self::from_image(
+            device,
+            queue,
+            proxy,
+            image::load_from_memory(TEST_PATTERN).unwrap(),
+        )
+    }
+
     /// Create a new [`Atlas`] with a blank 4096x4096 Rgba 8 bit image.
     pub fn new(
         device: &wgpu::Device,
@@ -561,6 +578,11 @@ impl<T> Atlas<T> {
         sub_texture: SubTexture<T>,
         image: image::DynamicImage,
     ) -> Result<(), EventLoopClosed<app::Event<T>>> {
+        log::info!(
+            "Writing texture for SubTexture: {:?}",
+            sub_texture.id.index()
+        );
+
         debug_assert_eq!(
             image.as_bytes().len(),
             sub_texture.width() as usize
@@ -568,6 +590,8 @@ impl<T> Atlas<T> {
                 * self.bytes_per_pixel() as usize
         );
 
+        // Schedule the image to be copied to the GPU. This does not block. Data
+        // copy begins immediately and is finished at the next `submit` call.
         queue.write_texture(
             wgpu::ImageCopyTexture {
                 texture: &self.texture.inner,

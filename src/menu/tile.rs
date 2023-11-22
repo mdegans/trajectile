@@ -14,6 +14,8 @@ use crate::{
 
 use super::{Menu, PathBuf};
 
+const EXIT_256_PNG: &[u8] = include_bytes!("../../assets/exit_256.png");
+
 /// `Bounds` in [`Tile`]s in the X and Y directions.
 #[derive(Debug, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
@@ -107,7 +109,7 @@ impl Tile {
         match self {
             Tile::Color { color } => *color,
             Tile::Exit => vec4 {
-                data: [1.0, 1.0, 1.0, 1.0],
+                data: [0.0, 0.0, 0.0, 1.0],
                 state: PhantomData,
             },
             _ => vec4 {
@@ -149,6 +151,16 @@ impl Tile {
                 *image = Some(img);
             }
             _ => {}
+        }
+    }
+
+    /// Image data for the tile. If the tile is not an [`Tile::Image`], this
+    /// returns `None` since image data is loaded lazily. Size of the image is
+    /// 256x256. Returned data is compressed.
+    pub fn icon(&self) -> Option<&[u8]> {
+        match self {
+            Tile::Exit => Some(EXIT_256_PNG),
+            _ => None,
         }
     }
 }

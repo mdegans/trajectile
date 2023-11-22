@@ -236,7 +236,7 @@ pub struct MenuScreen<S, T: 'static> {
     /// Map of [`SubTextureId::index`] to [`SubTexture`]. If the entry for a
     /// [`SubTextureID::index`] is `None`, then the [`SubTextureID`] is not
     /// mapped to a [`SubTexture`].
-    instance_to_subtexture: [Option<SubTexture<T>>; 256],
+    subtexture_id_to_subtexture: [Option<SubTexture<T>>; 256],
     /// Map of instance index to tile index.
     instance_to_tile: [u16; 256],
     focus: FocusOn,
@@ -308,7 +308,8 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
         // This is a 4096x4096 texture that passes around unique UV coordinates
         // called `SubTexture`s. The SubTextureIDs are used to map a tile to a
         // SubTexture. The SubTexture is then used to render the tile.
-        let atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
+        let atlas =
+            atlas::Atlas::new_test_pattern(&device, &queue, proxy.clone());
 
         // The load queue is used to send image loading requests to the load
         // thread. The load thread will send the loaded image back to the event
@@ -322,6 +323,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
                 log::info!("Loading: {:?}", uri.0);
                 // TODO: proper image loading. This is not a permanant
                 // substitute for proper uri parsing.
+                // FIXME: The path should be relative to the config toml file.
                 if uri.0.to_lowercase().starts_with("file://") {
                     let filename = uri.0.trim_start_matches("file://");
                     let path_buf = PathBuf::from(filename);
@@ -332,12 +334,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
                             continue;
                         }
                     };
-                    // FIXME(mdegans): Using the tile index to identify the
-                    // image is fragile. If the menu changes, the indices will
-                    // be invalidated, but an image might be loading at the
-                    // time leading to a crash. Test, find where that happens,
-                    // and change the `unwrap` to an `ok` or whatever. In this
-                    // case the image should be dropped.
+
                     to_event_loop
                         .send_event(crate::app::Event::ImageLoaded {
                             index: tile_index,
@@ -363,7 +360,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             proxy,
             load_queue,
             load_thread: Some(load_thread),
-            instance_to_subtexture: std::array::from_fn(|_| None),
+            subtexture_id_to_subtexture: std::array::from_fn(|_| None),
             subtexture_id_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
             instance_to_tile: [0; 256],
@@ -527,22 +524,20 @@ impl<T> MenuScreen<state::Render, T> {
         // We send the image to the atlas to be uploaded to the GPU and get back
         // a SubTextureID where the image will be uploaded.
         if let Ok(subtexture_id) = self.atlas.put_image(image, Some(label)) {
+            // Update the mapping of Tile index to SubTextureID
             if let Some(old_id) =
                 self.tile_to_subtexture_id.insert(index, subtexture_id)
             {
-                // This should not be possible because we remove the old id
-                // before adding the new one.
-                panic!(
-                    "Tile {} is already assigned a subtexture: {:?}",
-                    &err_label, old_id
-                );
+                // This could happen if the menu changes. In the case of an
+                // existing SubTextureID at this location which has an
+                // assocaited SubTexture, we free the SubTexture.
+                if let Some(sub_texture) = self.subtexture_id_to_subtexture
+                    [old_id.index() as usize]
+                    .take()
+                {
+                    self.atlas.free(sub_texture)
+                }
             }
-
-            // There should be nothing in the id_to_subtexture array at the
-            // index of the subtexture id (always 0-255).
-            debug_assert!(self.instance_to_subtexture
-                [subtexture_id.index() as usize]
-                .is_none());
 
             // Update the mapping from SubTextureID to Tile index.
             self.subtexture_id_to_tile[subtexture_id.index() as usize] =
@@ -559,8 +554,10 @@ impl<T> MenuScreen<state::Render, T> {
     ) {
         // Index of the subtexture from 0 to 255.
         let subtexture_index = subtexture.id.index() as usize;
-        if let Some(old) =
-            self.instance_to_subtexture[subtexture_index].replace(subtexture)
+        log::info!("SubTexture ready: {:?}", subtexture_index);
+
+        if let Some(old) = self.subtexture_id_to_subtexture[subtexture_index]
+            .replace(subtexture)
         {
             // This should not be possible because the atlas ensure that the
             // subtexture's ids are unique (although the id itself is Copy).
@@ -571,7 +568,10 @@ impl<T> MenuScreen<state::Render, T> {
         let tile_index =
             self.subtexture_id_to_tile[subtexture_index].unwrap() as usize;
 
-        // Update the tile's image.
+        log::info!("SubTexture {} index: {}", subtexture_index, tile_index);
+
+        // Update the tile's image. If thi sis not an image tile, this does
+        // nothing and the image is dropped.
         self.menu
             .children
             .get_mut(tile_index)
@@ -589,7 +589,7 @@ impl<T> MenuScreen<state::Render, T> {
         // All Subtextures must return to the Atlas before we exit
         // (or else we'll panic). We need to call this directly because
         // we will not get another iteration of the event loop (?).
-        for entry in &mut self.instance_to_subtexture {
+        for entry in &mut self.subtexture_id_to_subtexture {
             if let Some(sub_texture) = entry.take() {
                 self.atlas.free(sub_texture)
             }
@@ -761,10 +761,6 @@ impl<T> MenuScreen<state::Render, T> {
         let column = self.selected_tile % self.n_cols as u16;
         let row_offset = self.closest_row_tile_index();
         self.select_by_tile(row_offset + column);
-
-        // On scroll, the focus should still snap to selected. It doesn't fight
-        // the user enough to matter and results in a nice snapping animation.
-        self.focus = FocusOn::Selected;
     }
 
     /// Update the menu. This should be called once per frame.
@@ -909,26 +905,103 @@ impl<T> MenuScreen<state::Render, T> {
 
         // The tiles in the menu starting at the start of the sliding window. We
         // also zip the tiles with the offsets since we need both.
-        let tiles = self.menu.children[start as usize..end as usize].iter();
+        let tiles = self.menu.children[start as usize..end as usize].iter_mut();
         let tiles_offsets_x_y = tiles.zip(offsets_x_y);
 
         // Enumerate the instances and tiles, since we need their indices.
         let enumerated_instances = (0..u8::MAX).zip(self.instances.iter_mut());
-        let enumerated_tiles =
-            (start..self.menu.children.len() as u16).zip(tiles_offsets_x_y);
+        let enumerated_tiles = (start..end).zip(tiles_offsets_x_y);
 
         // Update the <= 256 instances with their corresponding tile and offset.
         for ((instance_index, instance), (tile_index, (tile, tile_position))) in
             enumerated_instances.zip(enumerated_tiles)
         {
+            // If the tile has an icon, we should load it.
+            if let Some(data) = tile.icon() {
+                // If there is already a SubTextureID for this tile, we don't
+                // need to do anything. In fact if we do, it will cause a
+                // panic.
+                if let Some(id) = self.tile_to_subtexture_id.get(&tile_index) {
+                    log::debug!("Already loaded: {:?}:{:?}", tile, id);
+                } else {
+                    let image = image::load_from_memory(data).unwrap();
+                    log::info!("Loading: {:?}", tile);
+                    if let Ok(id) = self
+                        .atlas
+                        .put_image(image, Some(format!("{tile:?}").into()))
+                    {
+                        log::info!("Put image: {:?}:{:?}", id.index(), tile);
+                        // The tile has an icon, so we set the SubTextureID to the
+                        // one we got from the atlas.
+                        self.tile_to_subtexture_id.insert(tile_index, id);
+                        self.subtexture_id_to_tile[id.index() as usize] =
+                            Some(tile_index);
+                        // When the image is loaded, we will get an event.
+                    } else {
+                        // There wasn't enough space in the atlas. This shouldn't
+                        // happen since there is enough space for 256 images.
+                        panic!(
+                            "Not enough space in atlas for image: {:?}",
+                            tile
+                        );
+                    }
+                }
+            }
+            // If the tile is an image tile, we submit it to the load queue.
+            // FIXME: We are cloning this string in a fairly hot loop. We should
+            // probably use a Cow or something.
+            if let Tile::Image { image, uri } = tile {
+                if let Some(image) = image.take() {
+                    // The tile has a cached image, so we can send it to the
+                    // atlas directly.
+                    if let Ok(id) =
+                        self.atlas.put_image(image, Some(uri.clone().into()))
+                    {
+                        self.tile_to_subtexture_id.insert(tile_index, id);
+                        self.subtexture_id_to_tile[id.index() as usize] =
+                            Some(tile_index);
+                    } else {
+                        panic!(
+                            "Not enough space in atlas for image: {:?}",
+                            uri
+                        );
+                    }
+                } else {
+                    // Submit the uri to the load queue.
+                    self.load_queue
+                        .send(Some((tile_index, Uri(uri.clone()))))
+                        .unwrap();
+                }
+            }
+
             // Update the mapping of instance index to tile index.
             self.instance_to_tile[instance_index as usize] = tile_index;
 
             // Update the instance UV offset if the tile has an associated
             // texture.
-            if let Some(id) = self.tile_to_subtexture_id.get(&tile_index) {
-                // Tile has associated texture. Set the UV offset.
-                instance.offset_u_v = id.uv().min;
+            if let Some(subtexture_id) =
+                // This is set `on_image_load` which starts the copy to the
+                // atlas::SubTexture
+                self.tile_to_subtexture_id.get(&tile_index)
+            {
+                // We have a SubTextureId for this tile, which means we might
+                // have a subtexture, or one could still be loading.
+                if let Some(subtexture) = &self.subtexture_id_to_subtexture
+                    [subtexture_id.index() as usize]
+                {
+                    log::trace!(
+                        "Setting SubTexture {:?} coordinates {:?} on instance {}",
+                        subtexture_id.index(),
+                        subtexture.uv().min.data,
+                        instance_index
+                    );
+                    // We have a SubTexture for this tile, so we set the index
+                    // UV offset to point to it.
+                    // FIXME(mdegans): SubTextures support bounds that are more
+                    // than a single cell in size, but the instance doesn't
+                    // support this yet.
+                    instance.offset_u_v = subtexture.uv().min;
+                }
             }
 
             // Update the instance position offset.
