@@ -184,7 +184,7 @@ pub mod primitives {
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
-                        data: [1.0 / 16.0, 0.0],
+                        data: [0.0, 1.0 / 16.0],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                 },
@@ -213,7 +213,7 @@ pub mod primitives {
                     },
                 },
             ],
-            &[0, 1, 2, 2, 3, 0],
+            &[0, 1, 3, 3, 1, 2],
         );
 }
 

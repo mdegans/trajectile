@@ -926,6 +926,7 @@ impl<T> MenuScreen<state::Render, T> {
                 } else {
                     let image = image::load_from_memory(data).unwrap();
                     log::info!("Loading: {:?}", tile);
+
                     if let Ok(id) = self
                         .atlas
                         .put_image(image, Some(format!("{tile:?}").into()))
@@ -952,8 +953,9 @@ impl<T> MenuScreen<state::Render, T> {
             // probably use a Cow or something.
             if let Tile::Image { image, uri } = tile {
                 if let Some(image) = image.take() {
-                    // The tile has a cached image, so we can send it to the
-                    // atlas directly.
+                    // The tile has a cached image, so we take it and send it to
+                    // the atlas. It will be returned along with the SubTexture
+                    // matching this ID when it's ready.
                     if let Ok(id) =
                         self.atlas.put_image(image, Some(uri.clone().into()))
                     {
@@ -989,9 +991,12 @@ impl<T> MenuScreen<state::Render, T> {
                 if let Some(subtexture) = &self.subtexture_id_to_subtexture
                     [subtexture_id.index() as usize]
                 {
-                    log::trace!(
+                    debug_assert!(
+                        subtexture_id.index() == subtexture.id.index()
+                    );
+                    log::debug!(
                         "Setting SubTexture {:?} coordinates {:?} on instance {}",
-                        subtexture_id.index(),
+                        subtexture.id.index(),
                         subtexture.uv().min.data,
                         instance_index
                     );

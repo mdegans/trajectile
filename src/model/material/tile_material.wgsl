@@ -24,10 +24,10 @@ struct MenuUniform {
     aspect_ratio: f32,
 }
 
-@group(1) @binding(0)
+@group(0) @binding(0)
 var<uniform> window: WindowUniform;
 
-@group(1) @binding(1)
+@group(0) @binding(1)
 var<uniform> menu: MenuUniform;
 
 struct VertexInput {
@@ -79,16 +79,15 @@ fn vs_main(
 
     // Base color is the instance color.
     out.color = instance.color;
+
+    // Which is then multiplied by the menu visibility.
     out.color.x *= menu.visibility;
     out.color.y *= menu.visibility;
     out.color.z *= menu.visibility;
     out.color.w *= menu.visibility;
 
-    // UV coords are the model UV coords.
-    out.uv_coords += model.uv_coords + instance.offset_u_v;
-
-    // Offset the UV coords to match the tile by 1/16th of the texture. The
-    // texture has room for 256 tiles of 256x256 pixels each.
+    // UV coords are the model's UV coords plus the instance's offset.
+    out.uv_coords = model.uv_coords + instance.offset_u_v;
 
     // The plane is 1x1. The top left coordinate of the tile is at origin (0,0).
     // `model.position.x * window.edge_length` scales so the tile is
@@ -100,8 +99,7 @@ fn vs_main(
     out.p.x = model.position.x * menu.edge_length - 1.0 + instance.offset_x_y.x;
     out.p.y = model.position.y * menu.edge_length * menu.aspect_ratio + 1.0 + instance.offset_x_y.y;
 
-    // This affects draw order, but tiles don't actually overlap so it doesn't
-    // matter. If it's set, it gets used.
+    // Instances with a higher index are drawn on top.
     out.p.z = f32(f32(model.instance_index) / 256.0);
     out.p.w = 1.0;
 
@@ -110,9 +108,9 @@ fn vs_main(
 
 // Fragment shader
 
-@group(0) @binding(0)
+@group(1) @binding(0)
 var t_diffuse: texture_2d<f32>;
-@group(0) @binding(1)
+@group(1) @binding(1)
 var s_diffuse: sampler;
 
 @fragment
@@ -125,7 +123,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // Cursor shadow.
         let d = distance(in.p.xy, window.cursor_position) / 100.0 / menu.edge_length;
 
-        // Bing suggested this to make my gradient smoother. It works! Thanks Bing!
+        // Bing suggested this to make my gradient smoother. It works! Thanks
+        // Bing!
         let s = smoothstep(0.0, window.touchpad_pressure, d);
 
         sample.x *= s;

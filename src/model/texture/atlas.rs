@@ -361,12 +361,15 @@ impl<T> Atlas<T> {
         queue: &wgpu::Queue,
         proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
     ) -> Self {
-        Self::from_image(
-            device,
-            queue,
-            proxy,
-            image::load_from_memory(TEST_PATTERN).unwrap(),
-        )
+        let img = image::load_from_memory(TEST_PATTERN).unwrap();
+
+        debug_assert!(img.height() == 4096);
+        debug_assert!(img.width() == 4096);
+        debug_assert!(img.color() == image::ColorType::Rgba8);
+
+        let ret = Self::from_image(device, queue, proxy, img);
+
+        ret
     }
 
     /// Create a new [`Atlas`] with a blank 4096x4096 Rgba 8 bit image.
@@ -400,6 +403,8 @@ impl<T> Atlas<T> {
         let color_type = image.color();
         assert!(color_type.bits_per_pixel() % 8 == 0);
 
+        let id = ATLAS_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
         let texture = Texture::from_image_full(
             std::borrow::Cow::Borrowed(std::any::type_name::<Self>()),
             &device,
@@ -410,8 +415,9 @@ impl<T> Atlas<T> {
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
                 address_mode_w: wgpu::AddressMode::ClampToEdge,
                 mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
+                min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::FilterMode::Nearest,
+                label: Some(std::any::type_name::<Self>()),
                 ..Default::default()
             },
             wgpu::TextureUsages::TEXTURE_BINDING
@@ -428,7 +434,7 @@ impl<T> Atlas<T> {
             grid_states: slot_states,
             proxy,
             color_type,
-            id: ATLAS_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id,
         }
     }
 
@@ -584,6 +590,18 @@ impl<T> Atlas<T> {
         );
 
         debug_assert_eq!(
+            image.color(),
+            self.color_type,
+            "Image color type must match the Atlas color type."
+        );
+
+        debug_assert_eq!(
+            image.height(),
+            sub_texture.height() as u32,
+            "Image height must match the SubTexture height."
+        );
+
+        debug_assert_eq!(
             image.as_bytes().len(),
             sub_texture.width() as usize
                 * sub_texture.height() as usize
@@ -606,9 +624,11 @@ impl<T> Atlas<T> {
                     sub_texture.width() * self.bytes_per_pixel() as u32,
                 ),
                 rows_per_image: Some(sub_texture.height()),
+                // rows_per_image: None,
             },
             sub_texture.extent_3d(),
         );
+
         self.proxy
             .send_event(app::Event::SubTextureReady { sub_texture, image })
     }
@@ -684,18 +704,5 @@ impl<T> Drop for Atlas<T> {
             panic!("Atlas dropped without all SubTextures being freed first. This is a logic error in the program. Textures missing:\n{:#?}",
             missing);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // So this doesn't work because the event loop has to be created on the main
-    // thread and Rust runs tests in parallel. We need to copy and paste this
-    // into an example and run it there.
-    #[test]
-    fn test_atlas() {
-        // see atlas example
     }
 }

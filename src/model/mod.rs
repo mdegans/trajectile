@@ -31,8 +31,8 @@ pub trait HasMaterials {
 /// [`ModelData`] contains the data for a [`Model`] including any [`Mesh`]es and
 /// [`Material`]s but not the [`Object`] transform.
 pub struct ModelData<'v, 'i, V, I> {
-    meshes: Vec<Mesh<'v, 'i, V, I>>,
-    materials: Vec<Box<dyn Material>>,
+    pub meshes: Vec<Mesh<'v, 'i, V, I>>,
+    pub materials: Vec<Box<dyn Material>>,
 }
 
 impl<'v, 'i, V, I> HasState for ModelData<'v, 'i, V, I> {

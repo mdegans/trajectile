@@ -163,6 +163,7 @@ impl<T: 'static> Window<T> {
             .copied()
             .find(|f| f.is_srgb())
             .unwrap_or(surface_caps.formats[0]);
+
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
@@ -179,8 +180,11 @@ impl<T: 'static> Window<T> {
             .clone()
             .to_model_with_material(Box::new(TileMaterial));
 
-        let render_pipeline =
-            Self::create_render_pipeline(&device, plane.materials());
+        let render_pipeline = Self::create_render_pipeline(
+            &device,
+            plane.materials(),
+            config.format,
+        );
 
         // window uninform stuff to pass some window state to the shader.
         let uniform = Uniform::default();
@@ -197,7 +201,7 @@ impl<T: 'static> Window<T> {
 
         let window_bind_group =
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &render_pipeline.get_bind_group_layout(1),
+                layout: &render_pipeline.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -740,25 +744,13 @@ impl<T: 'static> Window<T> {
     fn create_render_pipeline(
         device: &wgpu::Device,
         materials: &[Box<dyn Material>],
+        surface_format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
         // FIXME: this function needs to be refactored to support multiple
         // materials. We're slowly organizing the code around this.
         let module = materials[0].load_shader_module(device);
 
-        // The format for the bind group layout is a slice of references to bind
-        // group layouts. It only has to live until the pipeline is created, so
-        // we can create a vector of references to the bind group layouts and
-        // then push the window uniform bind group layout onto the end of it.
-        let bind_group_layouts = materials
-            .iter()
-            // Right now we only support vertex colors and diffuse textures.
-            .map(|material| material.diffuse_bind_group_layout(device))
-            .collect::<Vec<_>>();
-
-        let mut bind_group_layout_refs =
-            bind_group_layouts.iter().collect::<Vec<_>>();
-
-        let window_uniform_bind_group_layout =
+        let uniform_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Uniform Bind Group Layout"),
                 entries: &[
@@ -787,13 +779,25 @@ impl<T: 'static> Window<T> {
                 ],
             });
 
-        bind_group_layout_refs.push(&window_uniform_bind_group_layout);
+        // The format for the bind group layout is a slice of references to bind
+        // group layouts. It only has to live until the pipeline is created, so
+        // we can create a vector of references to the bind group layouts and
+        // then push the window uniform bind group layout onto the end of it.
+        let diffuse_bind_group_layout = materials
+            .iter()
+            // Right now we only support vertex colors and diffuse textures.
+            .map(|material| material.diffuse_bind_group_layout(device))
+            .next()
+            .unwrap();
 
-        log::debug!("Bind group layouts: {:?}", bind_group_layout_refs);
+        let bind_group_layout_refs =
+            vec![&uniform_bind_group_layout, &diffuse_bind_group_layout];
+
+        log::info!("Bind group layouts: {:#?}", bind_group_layout_refs);
 
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Render Pipeline Layout"),
+                label: Some("Trajectile Pipeline Layout"),
                 // FIXME: Generate this from the materials. This code will break
                 // as soon as we add another material.
                 bind_group_layouts: bind_group_layout_refs.as_slice(),
@@ -817,7 +821,7 @@ impl<T: 'static> Window<T> {
                 module: &module,
                 entry_point: "fs_main",
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Bgra8UnormSrgb,
+                    format: surface_format,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -878,9 +882,9 @@ impl<T: 'static> Window<T> {
         // returned from a `Node` of a `Material` or something like that. Maya
         // would be my inspiration here, but Blender has also done node based
         // materials for a while now.
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = output.texture.create_view(&wgpu::TextureViewDescriptor {
+            ..Default::default()
+        });
 
         // Commands get stuffed into this, which encodes them for the GPU
         // which will get them later from the other end of the queue.
@@ -916,14 +920,13 @@ impl<T: 'static> Window<T> {
 
             render_pass.set_pipeline(&self.render_pipeline);
 
-            let materials = self.gpu_plane.data.materials.iter();
-
-            // The window bind group is always the last one.
+            let mut bind_group_index = 0;
             render_pass.set_bind_group(
-                materials.len().try_into().unwrap(),
+                bind_group_index,
                 &self.window_bind_group,
                 &[],
             );
+            bind_group_index += 1;
 
             // Update the window uniform buffer on the GPU. This is a chunk of
             // data that is position independent (it's a single struct) and
@@ -945,7 +948,6 @@ impl<T: 'static> Window<T> {
 
             // This adds a lot of command buffers to the encoder.
             // TODO: material system
-            let mut bind_group_index = 0;
             let mut vertex_buffer_index = 0;
             for (gpu_mesh, material) in self
                 .gpu_plane
@@ -961,6 +963,9 @@ impl<T: 'static> Window<T> {
                         &[],
                     );
                     bind_group_index += 1;
+                } else {
+                    // temporary debug measure
+                    panic!("No diffuse bind group");
                 }
                 render_pass.set_vertex_buffer(
                     vertex_buffer_index,

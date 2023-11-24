@@ -15,13 +15,6 @@ impl Material for TileMaterial {
     fn load_shader_source(&self) -> wgpu::ShaderSource {
         wgpu::ShaderSource::Wgsl(include_str!("tile_material.wgsl").into())
     }
-
-    /// The tile material uses a linear filter for minification to make the
-    /// tiles sharper and to reduce aliasing. Mag filter should still be
-    /// nearest.
-    fn diffuse_min_filter(&self) -> wgpu::FilterMode {
-        wgpu::FilterMode::Linear
-    }
 }
 
 /// A [`Material`] describes how a [`Model`] should be rendered.
@@ -52,51 +45,6 @@ pub trait Material {
     /// Load the shader module.
     fn load_shader_module(&self, device: &Device) -> wgpu::ShaderModule {
         device.create_shader_module(self.load_shader_module_descriptor())
-    }
-
-    /// Diffuse texture usage.
-    fn diffuse_texture_usage(&self) -> wgpu::TextureUsages {
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST
-    }
-
-    /// Diffuse view formats.
-    fn diffuse_view_formats(&self) -> &[wgpu::TextureFormat] {
-        &[]
-    }
-
-    /// Magnification filter for the diffuse texture. Defaults to [`Nearest`].
-    ///
-    /// [`Nearest`]: wgpu::FilterMode::Nearest
-    fn diffuse_mag_filter(&self) -> wgpu::FilterMode {
-        wgpu::FilterMode::Nearest
-    }
-
-    /// Minification filter for the diffuse texture. Defaults to [`Nearest`].
-    ///
-    /// [`Nearest`]: wgpu::FilterMode::Nearest
-    fn diffuse_min_filter(&self) -> wgpu::FilterMode {
-        wgpu::FilterMode::Nearest
-    }
-
-    /// Mipmap filter for the diffuse texture. Defaults to [`Nearest`].
-    ///
-    /// [`Nearest`]: wgpu::FilterMode::Nearest
-    fn diffuse_mipmap_filter(&self) -> wgpu::FilterMode {
-        wgpu::FilterMode::Nearest
-    }
-
-    /// Sampler descriptor for the diffuse texture.
-    fn sampler_desc(&self) -> wgpu::SamplerDescriptor {
-        wgpu::SamplerDescriptor {
-            label: Some(self.label()),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: self.diffuse_mag_filter(),
-            min_filter: self.diffuse_min_filter(),
-            mipmap_filter: self.diffuse_mipmap_filter(),
-            ..Default::default()
-        }
     }
 
     fn diffuse_bind_group_layout_descriptor(

@@ -47,7 +47,6 @@ impl<'de> Deserialize<'de> for Bounds {
     {
         let (min, max) = <(vec2<u8>, vec2<u8>)>::deserialize(deserializer)?;
         for (_, max) in min.iter().zip(max.iter()) {
-            // min < max is already checked by BBox::from_min_max
             if max > &8 {
                 return Err(serde::de::Error::custom(OutOfBounds));
             }

@@ -184,7 +184,11 @@ impl Texture {
         );
 
         let sampler = device.create_sampler(sampler_descriptor);
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(label.as_ref()),
+            format: Some(texture_descriptor.format),
+            ..Default::default()
+        });
 
         Ok(Self {
             label,
