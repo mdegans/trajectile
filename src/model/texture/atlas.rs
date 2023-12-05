@@ -12,9 +12,6 @@ use crate::{
 
 use super::Texture;
 
-const TEST_PATTERN: &[u8] =
-    include_bytes!("../../../assets/4096_test_pattern.png");
-
 /// Subdivisions of the [`Atlas::texture`] in both the x and y directions.
 const TEX_SUBDIVS: u8 = 16;
 const SUBDIV_WIDTH_PIXELS: u32 = TEX_SUBDIVS as u32 * TEX_SUBDIVS as u32;
@@ -68,7 +65,7 @@ static ATLAS_COUNT: AtomicU32 = AtomicU32::new(0);
 // !!! Attn! SubTexture must never implement Copy or Clone !!!
 #[derive(Debug)]
 pub struct SubTexture<T: 'static> {
-    pub(crate) proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
+    pub(crate) proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
     pub(crate) id: SubTextureID,
     pub(crate) label: Option<std::borrow::Cow<'static, str>>,
     /// If this is true when dropped, it means the SubTexture was not freed.
@@ -110,7 +107,7 @@ impl<T> SubTexture<T> {
         let id = self.id;
         self.proxy
             .clone()
-            .send_event(app::Event::SubTextureWrite {
+            .send_event(app::CrateEvent::SubTextureWrite {
                 sub_texture: self,
                 image,
             })
@@ -164,10 +161,14 @@ impl<T> SubTexture<T> {
     ///
     /// [`EventLoop`]: winit::event_loop::EventLoop
     /// [`SubTextureReleased`]: crate::app::Event::SubTextureReleased
-    pub fn release(self) -> Result<(), EventLoopClosed<app::Event<T>>> {
+    pub(crate) fn release(
+        self,
+    ) -> Result<(), EventLoopClosed<app::CrateEvent<T>>> {
         self.proxy
             .clone()
-            .send_event(app::Event::SubTextureReleased { sub_texture: self })
+            .send_event(app::CrateEvent::SubTextureReleased {
+                sub_texture: self,
+            })
     }
 }
 
@@ -333,7 +334,7 @@ pub struct Atlas<T: 'static> {
     /// This is a grid of slots that are either free or used by a [`SubTexture`].
     grid_states: [[Slot; TEX_SUBDIVS as usize]; TEX_SUBDIVS as usize],
     /// The event loop proxy used to send events to the main loop.
-    proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
+    proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
     /// The kind of image used to create the [`Atlas`].
     color_type: image::ColorType,
     /// Atlas id. This is used to identify the [`Atlas`] when handling events.
@@ -355,28 +356,11 @@ pub enum AllocationError<T> {
 }
 
 impl<T> Atlas<T> {
-    /// Create a new [`Atlas`] preloaded with a test pattern.
-    pub fn new_test_pattern(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
-    ) -> Self {
-        let img = image::load_from_memory(TEST_PATTERN).unwrap();
-
-        debug_assert!(img.height() == 4096);
-        debug_assert!(img.width() == 4096);
-        debug_assert!(img.color() == image::ColorType::Rgba8);
-
-        let ret = Self::from_image(device, queue, proxy, img);
-
-        ret
-    }
-
     /// Create a new [`Atlas`] with a blank 4096x4096 Rgba 8 bit image.
-    pub fn new(
+    pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
+        proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
     ) -> Self {
         Self::from_image(
             device,
@@ -391,10 +375,10 @@ impl<T> Atlas<T> {
     /// # Panics
     /// * If the image is not 4096x4096 pixels.
     /// * On unsupported image formats, but most formats are supported.
-    pub fn from_image(
+    pub(crate) fn from_image(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        proxy: winit::event_loop::EventLoopProxy<app::Event<T>>,
+        proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
         image: image::DynamicImage,
     ) -> Self {
         if image.height() != 4096 || image.width() != 4096 {
@@ -405,7 +389,7 @@ impl<T> Atlas<T> {
 
         let id = ATLAS_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let texture = Texture::from_image_full(
+        let texture = Texture::new(
             std::borrow::Cow::Borrowed(std::any::type_name::<Self>()),
             &device,
             &queue,
@@ -578,12 +562,30 @@ impl<T> Atlas<T> {
     /// [`Device`]: wgpu::Device
     /// [`DynamicImage`]: image::DynamicImage
     /// [`Queue`]: wgpu::Queue
-    pub(crate) fn write_texture(
+    pub(crate) fn handle_subtexture_write(
         &self,
         queue: &wgpu::Queue,
         sub_texture: SubTexture<T>,
         image: image::DynamicImage,
-    ) -> Result<(), EventLoopClosed<app::Event<T>>> {
+    ) -> Result<(), EventLoopClosed<app::CrateEvent<T>>> {
+        self.write_to_subtexture(queue, &sub_texture, &image);
+
+        self.proxy
+            .send_event(app::CrateEvent::SubTextureReady { sub_texture, image })
+    }
+
+    /// [`Queue`] an upload of a [`DynamicImage`] to a [`SubTexture`] on a
+    /// [`Device`] by reference.
+    ///
+    /// [`Device`]: wgpu::Device
+    /// [`DynamicImage`]: image::DynamicImage
+    /// [`Queue`]: wgpu::Queue
+    pub(crate) fn write_to_subtexture(
+        &self,
+        queue: &wgpu::Queue,
+        sub_texture: &SubTexture<T>,
+        image: &image::DynamicImage,
+    ) {
         log::info!(
             "Writing texture for SubTexture: {:?}",
             sub_texture.id.index()
@@ -628,9 +630,6 @@ impl<T> Atlas<T> {
             },
             sub_texture.extent_3d(),
         );
-
-        self.proxy
-            .send_event(app::Event::SubTextureReady { sub_texture, image })
     }
 
     /// Free a [`SubTexture`]. All [`SubTexture`]s must return here before the
@@ -679,12 +678,16 @@ impl<T> Atlas<T> {
     ///
     /// [`SubTextureWrite`]: crate::app::AppEvent::SubTextureWrite
     /// [`SubTextureReleased`]: crate::app::AppEvent::SubTextureReleased
-    pub fn handle_event(&mut self, queue: &wgpu::Queue, event: app::Event<T>) {
+    pub(crate) fn handle_event(
+        &mut self,
+        queue: &wgpu::Queue,
+        event: app::CrateEvent<T>,
+    ) {
         match event {
-            app::Event::SubTextureWrite { sub_texture, image } => {
-                self.write_texture(queue, sub_texture, image).ok();
+            app::CrateEvent::SubTextureWrite { sub_texture, image } => {
+                self.handle_subtexture_write(queue, sub_texture, image).ok();
             }
-            app::Event::SubTextureReleased { sub_texture } => {
+            app::CrateEvent::SubTextureReleased { sub_texture } => {
                 self.free(sub_texture);
             }
             _ => panic!("Unexpected event in Atlas::handle_event"),

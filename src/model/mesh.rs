@@ -35,7 +35,7 @@ pub trait HasIndexFormat {
 // separate is just a pain. In fact it's become critical.
 #[repr(C)]
 #[derive(Clone, Debug)]
-pub struct Mesh<'v, 'i, V, I> {
+pub(crate) struct Mesh<'v, 'i, V, I> {
     pub label: Option<&'static str>,
     pub vertices: &'v [V],
     pub indices: &'i [I],
@@ -52,16 +52,6 @@ impl<'v, 'i, V, I> Mesh<'v, 'i, V, I> {
             vertices,
             indices,
         }
-    }
-
-    /// Convert a [`Mesh`] into a [`Model`] in the [`Good`] state. The
-    /// [`DefaultMaterial`] will be used.
-    ///
-    /// [`DefaultMaterial`]: crate::model::material::DefaultMaterial
-    /// [`Good`]: crate::object::state::Initial
-    pub fn to_model(self) -> Model<'v, 'i, state::Good, V, I> {
-        let data: ModelData<'v, 'i, V, I> = self.into();
-        data.into()
     }
 
     /// Convert a [`Mesh`] and [`Material`] into a [`Model`] in the [`Good`]
@@ -152,13 +142,13 @@ where
     const INDEX_FORMAT: IndexFormat = I::INDEX_FORMAT;
 }
 
-pub mod primitives {
+pub(crate) mod primitives {
     use crate::{geometry::point::vec2, object::state};
 
     use super::{IndexU16, Mesh, Vertex};
 
     /// A 1x1 plane with a white color. It's top-left corner is at (0.0, 0.0).
-    pub const TILE_1X1_BLACK: &Mesh<'static, 'static, Vertex, IndexU16> =
+    pub(crate) const TILE_1X1_BLACK: &Mesh<'static, 'static, Vertex, IndexU16> =
         &Mesh::new(
             Some("Plane"),
             &[

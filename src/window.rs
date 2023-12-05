@@ -16,7 +16,7 @@ use winit::{
 };
 
 use crate::{
-    menu::{Menu, MenuScreen},
+    menu::{self, Menu, MenuScreen},
     model::{
         material::{Material, TileMaterial},
         mesh::{self, HasIndexFormat},
@@ -87,32 +87,32 @@ pub struct Window<T: 'static> {
     /// The renderer.
     render_pipeline: wgpu::RenderPipeline,
     /// The 2D renderer.
-    pub(crate) proxy: EventLoopProxy<crate::app::Event<T>>,
+    pub(crate) proxy: EventLoopProxy<crate::app::CrateEvent<T>>,
     /// Menu screen.
-    pub(crate) menu: MenuScreen<state::Render, T>,
+    pub(crate) menu_screen: MenuScreen<state::Render, T>,
     /// Texture Atlas
     /// !!! must be last !!!
-    ///
-    /// Per `wgpu` docs and [rust docs], which I trust.
-    /// This silly thing here must outlive everything else in this struct.
-    ///
-    /// "The fields of a struct are dropped in declaration order"
-    ///
-    /// Which is not what I expected. I expected the fields to be dropped in
-    /// reverse initialization order, but that's not the case. So, the window
-    /// must be last. But it makes sense since you can have any number of
-    /// constructors, but only one destructor. Therefore, the destructor must
-    /// be able to destroy the struct in any state, so the state cannot depend
-    /// on the order of initialization. - mdegans
-    ///
-    /// [rust docs]: https://doc.rust-lang.org/reference/destructors.html
+    //
+    // Per `wgpu` docs and [rust docs], which I trust.
+    // This silly thing here must outlive everything else in this struct.
+    //
+    // "The fields of a struct are dropped in declaration order"
+    //
+    // Which is not what I expected. I expected the fields to be dropped in
+    // reverse initialization order, but that's not the case. So, the window
+    // must be last. But it makes sense since you can have any number of
+    // constructors, but only one destructor. Therefore, the destructor must
+    // be able to destroy the struct in any state, so the state cannot depend
+    // on the order of initialization. - mdegans
+    //
+    // [rust docs]: https://doc.rust-lang.org/reference/destructors.html
     pub(crate) window: winit::window::Window,
 }
 
 impl<T: 'static> Window<T> {
-    pub async fn new(
+    pub(crate) async fn new(
         window: winit::window::Window,
-        proxy: EventLoopProxy<crate::app::Event<T>>,
+        proxy: EventLoopProxy<crate::app::CrateEvent<T>>,
     ) -> Result<Self, Box<dyn std::error::Error>>
     where
         T: Send,
@@ -170,7 +170,7 @@ impl<T: 'static> Window<T> {
             width: size.width,
             height: size.height,
             present_mode: surface_caps.present_modes[0],
-            alpha_mode: surface_caps.alpha_modes[0],
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
 
@@ -196,8 +196,14 @@ impl<T: 'static> Window<T> {
                     | wgpu::BufferUsages::COPY_DST,
             });
 
-        let menu =
-            MenuScreen::new(Menu::new_main(), &device, &queue, proxy.clone());
+        let mut menu_screen = MenuScreen::new(
+            Menu::new("Main Menu").add_exit().add_exit(),
+            &device,
+            &queue,
+            proxy.clone(),
+        );
+        menu_screen.uniform.aspect_ratio =
+            config.width as f32 / config.height as f32;
 
         let window_bind_group =
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -209,7 +215,9 @@ impl<T: 'static> Window<T> {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: menu.uniform_buffer.as_entire_binding(),
+                        resource: menu_screen
+                            .uniform_buffer
+                            .as_entire_binding(),
                     },
                 ],
                 label: Some("window_bind_group"),
@@ -233,8 +241,10 @@ impl<T: 'static> Window<T> {
             occluded: false,
             has_focus: false,
             window_uniform_buffer,
-            gpu_plane: plane.to_gpu(&device, &menu.atlas.texture).unwrap(),
-            menu,
+            gpu_plane: plane
+                .to_gpu(&device, &menu_screen.atlas.texture)
+                .unwrap(),
+            menu_screen,
             queue,
             device,
             render_pipeline,
@@ -275,7 +285,7 @@ impl<T: 'static> Window<T> {
             winit::event::TouchPhase::Ended => {
                 let stroke = self.strokes.remove(&touch.device_id).unwrap();
                 self.proxy
-                    .send_event(crate::app::Event::Stroke {
+                    .send_event(crate::app::CrateEvent::Stroke {
                         device_id: touch.device_id,
                         stroke,
                     })
@@ -322,7 +332,7 @@ impl<T: 'static> Window<T> {
             }
             WindowEvent::Moved(position) => self.on_moved(position),
             WindowEvent::Destroyed => {
-                self.proxy.send_event(crate::app::Event::Exit).ok();
+                self.proxy.send_event(crate::app::CrateEvent::Exit).ok();
             }
             WindowEvent::DroppedFile(path) => self.on_dropped_file(path),
             WindowEvent::HoveredFile(path) => self.on_hovered_file(Some(path)),
@@ -360,7 +370,7 @@ impl<T: 'static> Window<T> {
                 button,
                 ..
             } => {
-                self.menu.on_mouse_input(device_id, state, button);
+                self.menu_screen.on_mouse_input(device_id, state, button);
                 self.on_mouse_input(device_id, state, button);
             }
             WindowEvent::TouchpadMagnify {
@@ -368,7 +378,9 @@ impl<T: 'static> Window<T> {
                 delta,
                 phase,
                 // Touchpad events are only used by the menu.
-            } => self.menu.on_touchpad_magnify(device_id, delta, phase),
+            } => self
+                .menu_screen
+                .on_touchpad_magnify(device_id, delta, phase),
             WindowEvent::SmartMagnify { device_id } => {
                 self.on_smart_magify(device_id)
             }
@@ -388,13 +400,13 @@ impl<T: 'static> Window<T> {
                 value,
             } => self.on_axis_motion(device_id, axis, value),
             WindowEvent::Touch(touch) => {
-                self.menu.on_touch(&touch);
+                self.menu_screen.on_touch(&touch);
                 self.on_touch(touch);
             }
             WindowEvent::ThemeChanged(theme) => self.set_theme(theme),
             WindowEvent::Occluded(is_occluded) => self.on_occluded(is_occluded),
             WindowEvent::CloseRequested => {
-                self.proxy.send_event(crate::app::Event::Exit).ok();
+                self.proxy.send_event(crate::app::CrateEvent::Exit).ok();
             }
         };
     }
@@ -449,8 +461,16 @@ impl<T: 'static> Window<T> {
     fn on_resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
         log::info!("Window resized to {:?}", new_size);
 
+        // On Mac OS Sonoma (14) we get a bad `new_size` on startup (u32::MAX)
+        // which breaks the aspect ratio. To fix this, we'll ignore any size
+        // where an edge > u16::MAX (a reasonable max).
+        if new_size.height > u16::MAX as u32 || new_size.width > u16::MAX as u32
+        {
+            return;
+        }
+
         if new_size.width > 0 && new_size.height > 0 {
-            self.menu.uniform.aspect_ratio =
+            self.menu_screen.uniform.aspect_ratio =
                 new_size.width as f32 / new_size.height as f32;
             self.config.width = new_size.width;
             self.config.height = new_size.height;
@@ -491,7 +511,7 @@ impl<T: 'static> Window<T> {
                 state: ElementState::Pressed,
                 virtual_keycode: Some(code),
                 ..
-            } => self.menu.navigate(code),
+            } => self.menu_screen.navigate(code),
             _ => {}
         };
     }
@@ -530,7 +550,10 @@ impl<T: 'static> Window<T> {
                 // Strokes that end at the edge of the window are allowed.
                 let stroke = entry.remove();
                 self.proxy
-                    .send_event(crate::app::Event::Stroke { device_id, stroke })
+                    .send_event(crate::app::CrateEvent::Stroke {
+                        device_id,
+                        stroke,
+                    })
                     .ok();
             }
             hash_map::Entry::Vacant(_) => {}
@@ -574,7 +597,7 @@ impl<T: 'static> Window<T> {
         let speed = distance / delta_t.as_secs_f64();
 
         // Update the menu.
-        self.menu.on_cursor_moved(
+        self.menu_screen.on_cursor_moved(
             device_id,
             position.to_logical(self.scale_factor),
             speed,
@@ -585,7 +608,7 @@ impl<T: 'static> Window<T> {
         // If there is a stroke for this device, append to it.
         match self.strokes.entry(device_id) {
             // There is no stroke for this device, ignore it.
-            hash_map::Entry::Vacant(entry) => {}
+            hash_map::Entry::Vacant(_) => {}
             // We have a stroke for this device, append to it.
             hash_map::Entry::Occupied(mut entry) => {
                 log::debug!("Appending to stroke: {:?}", position);
@@ -611,10 +634,10 @@ impl<T: 'static> Window<T> {
     ) {
         log::debug!("Mouse wheel: {delta:?}");
 
-        self.menu
+        self.menu_screen
             .on_mouse_wheel(delta, self.scale_factor, &self.config);
 
-        log::debug!("Scroll offset: {:?}", self.menu.camera_y_offset)
+        log::debug!("Scroll offset: {:?}", self.menu_screen.camera_y_offset)
     }
 
     fn on_mouse_input(
@@ -668,7 +691,7 @@ impl<T: 'static> Window<T> {
                         let stroke = entry.remove();
                         log::info!("Sending stroke with len: {}", stroke.len());
                         self.proxy
-                            .send_event(crate::app::Event::Stroke {
+                            .send_event(crate::app::CrateEvent::Stroke {
                                 device_id,
                                 stroke,
                             })
@@ -822,7 +845,14 @@ impl<T: 'static> Window<T> {
                 entry_point: "fs_main",
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -938,7 +968,7 @@ impl<T: 'static> Window<T> {
             let data = bytemuck::cast_slice(uniform_buf);
             self.queue
                 .write_buffer(&self.window_uniform_buffer, 0, data);
-            self.menu.update(&self.queue);
+            self.menu_screen.update(&self.queue);
 
             // Update instance positions
 
@@ -975,7 +1005,7 @@ impl<T: 'static> Window<T> {
 
                 render_pass.set_vertex_buffer(
                     vertex_buffer_index,
-                    self.menu.instance_buffer.slice(..),
+                    self.menu_screen.instance_buffer.slice(..),
                 );
                 vertex_buffer_index += 1;
 
@@ -987,7 +1017,7 @@ impl<T: 'static> Window<T> {
                 render_pass.draw_indexed(
                     0..gpu_mesh.n_indices.into(),
                     0,
-                    0..self.menu.instances.len().try_into().unwrap(),
+                    0..self.menu_screen.instances.len().try_into().unwrap(),
                 );
             }
         }

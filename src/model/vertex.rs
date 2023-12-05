@@ -10,12 +10,12 @@ use crate::geometry::point::{vec2, vec3, vec4};
 /// something else).
 ///
 /// [`Vertex`]: HasVertex::Vertex
-pub trait HasVertex {
+pub(crate) trait HasVertex {
     type Vertex: HasVertexBufferLayout;
 }
 
 /// Type that has an available [`wgpu::VertexFormat`].
-pub trait HasVertexFormat {
+pub(crate) trait HasVertexFormat {
     const FORMAT: VertexFormat;
 
     fn format() -> VertexFormat {
@@ -25,7 +25,7 @@ pub trait HasVertexFormat {
 
 /// Type that has a 'static slice of [`wgpu::VertexAttribute`]s (describing the
 /// layout of an vertex or instance).
-pub trait HasVertexAttributes {
+pub(crate) trait HasVertexAttributes {
     const VERTEX_ATTRIBUTES: &'static [wgpu::VertexAttribute];
 
     fn attributes() -> &'static [wgpu::VertexAttribute] {
@@ -34,7 +34,7 @@ pub trait HasVertexAttributes {
 }
 
 /// Type that has a [`wgpu::VertexStepMode`] (vertex or instance).
-pub trait HasVertexStepMode {
+pub(crate) trait HasVertexStepMode {
     const VERTEX_STEP_MODE: wgpu::VertexStepMode;
 
     fn step_mode() -> wgpu::VertexStepMode {
@@ -45,7 +45,7 @@ pub trait HasVertexStepMode {
 /// Type that has a [`wgpu::BufferAddress`] (representing size of the type).
 /// This is available for any type that implements [`Sized`], [`Pod`], and
 /// [`Zeroable`].
-pub trait HasArrayStride {
+pub(crate) trait HasArrayStride {
     const ARRAY_STRIDE: wgpu::BufferAddress;
 
     fn array_stride() -> wgpu::BufferAddress {
@@ -66,7 +66,7 @@ where
 /// Type that has a [`wgpu::VertexBufferLayout`]. It is available for any type
 /// that implements [`HasVertexAttributes`], [`HasVertexStepMode`], and
 /// [`HasArrayStride`].
-pub trait HasVertexBufferLayout:
+pub(crate) trait HasVertexBufferLayout:
     HasVertexAttributes + HasVertexStepMode + HasArrayStride
 {
     const VERTEX_BUFFER_LAYOUT: wgpu::VertexBufferLayout<'static> =
@@ -145,7 +145,7 @@ pub struct Instance {
     /// RGBA Color of the tile.
     pub color: vec4<f32>,
     /// X, Y offset for the tile. The transform is applied in the vertex shader.
-    pub tile_positions: vec2<f32>,
+    pub offset_x_y: vec2<f32>,
     /// UV offset for the tile.
     pub offset_u_v: vec2<f32>,
 }
@@ -158,7 +158,7 @@ impl Default for Instance {
                 state: PhantomData,
             },
             // Default physical position is off screen
-            tile_positions: vec2 {
+            offset_x_y: vec2 {
                 data: [-2.0, -2.0],
                 state: PhantomData,
             },

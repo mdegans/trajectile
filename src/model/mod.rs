@@ -14,7 +14,7 @@ pub mod vertex;
 use crate::{
     geometry::point::vec1,
     object::{
-        state::{self, HasState, State},
+        state::{self, HasState},
         Object,
     },
 };
@@ -30,7 +30,7 @@ pub trait HasMaterials {
 
 /// [`ModelData`] contains the data for a [`Model`] including any [`Mesh`]es and
 /// [`Material`]s but not the [`Object`] transform.
-pub struct ModelData<'v, 'i, V, I> {
+pub(crate) struct ModelData<'v, 'i, V, I> {
     pub meshes: Vec<Mesh<'v, 'i, V, I>>,
     pub materials: Vec<Box<dyn Material>>,
 }
@@ -84,7 +84,7 @@ impl<I> HasState for GpuModelData<I> {
 pub type GpuModel<S, I> = Object<S, GpuModelData<I>>;
 
 /// A [`Model`] is an [`Object`] with [`ModelData`].
-pub type Model<'v, 'i, S, V, I> = Object<S, ModelData<'v, 'i, V, I>>;
+pub(crate) type Model<'v, 'i, S, V, I> = Object<S, ModelData<'v, 'i, V, I>>;
 
 impl<'i, 'v, V, I> HasMaterials for Model<'i, 'v, state::Good, V, I>
 where
@@ -100,7 +100,7 @@ impl<'v, 'i, V> Model<'v, 'i, state::Good, V, mesh::IndexU16> {
     /// in the [`Good`] [`State`].
     ///
     /// [`Good`]: crate::object::state::Good
-    pub fn to_gpu(
+    pub(crate) fn to_gpu(
         &self,
         device: &Device,
         texture: &texture::Texture,

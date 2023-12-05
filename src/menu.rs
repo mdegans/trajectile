@@ -96,8 +96,8 @@ impl<T, const N: usize> Ring<T, N> {
         self.index = (self.index + 1) % self.data.len();
     }
 
-    /// Get the average speed over the last `len` samples. Values larger than
-    /// `len` will be clamped to `len`.
+    /// Get the average over the last `len` samples. Values larger than `len`
+    /// will be clamped to `len`.
     pub fn average_over(&self, len: usize) -> T
     where
         T: Add<Output = T> + Sum<T> + Copy + From<u16> + Div<T, Output = T>,
@@ -106,7 +106,7 @@ impl<T, const N: usize> Ring<T, N> {
             / T::from(len.min(self.data.len()) as u16)
     }
 
-    /// Get the average velocity over all samples.
+    /// Get the average over all samples.
     pub fn average(&self) -> T
     where
         T: Add<Output = T> + Sum<T> + Copy + From<u16> + Div<T, Output = T>,
@@ -139,7 +139,7 @@ impl Menu {
     /// Create a new main [`Menu`] from `main_menu.toml`.
     #[cfg(feature = "toml")]
     pub fn new_main() -> Self {
-        Self::from_toml(include_str!("main_menu.toml"))
+        Self::from_toml(include_str!("menu/main_menu.toml"))
     }
 
     /// Write the [`Menu`] to a toml [`String`]`.
@@ -164,6 +164,12 @@ impl Menu {
     /// Y directions.
     pub fn add_spacer(mut self, bounds: Bounds) -> Self {
         self.children.push(Tile::Spacer { bounds });
+        self
+    }
+
+    /// Add Exit to the menu.
+    pub fn add_exit(mut self) -> Self {
+        self.children.push(Tile::Exit);
         self
     }
 
@@ -260,7 +266,8 @@ pub struct MenuScreen<S, T: 'static> {
     /// Speed of the mouse in pixels per second.
     speed: Ring<f64, 16>,
     /// The event loop proxy to send events to the main thread.
-    pub(crate) proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
+    pub(crate) proxy:
+        winit::event_loop::EventLoopProxy<crate::app::CrateEvent<T>>,
     /// Image loading queue. It is possible when the load is complete the index
     /// will no longer be valid if we allow menu mutation at runtime, but we
     /// don't for now.
@@ -275,11 +282,11 @@ pub struct MenuScreen<S, T: 'static> {
 }
 
 impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
-    pub fn new(
+    pub(crate) fn new(
         menu: Menu,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        proxy: winit::event_loop::EventLoopProxy<crate::app::Event<T>>,
+        proxy: winit::event_loop::EventLoopProxy<crate::app::CrateEvent<T>>,
     ) -> MenuScreen<state::Render, T> {
         let uniform = MenuUniform::DEFAULT;
         let uniform_buffer =
@@ -308,8 +315,19 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
         // This is a 4096x4096 texture that passes around unique UV coordinates
         // called `SubTexture`s. The SubTextureIDs are used to map a tile to a
         // SubTexture. The SubTexture is then used to render the tile.
-        let atlas =
-            atlas::Atlas::new_test_pattern(&device, &queue, proxy.clone());
+        let mut atlas = atlas::Atlas::new(&device, &queue, proxy.clone());
+
+        // The background is a special case. It is always at index 0. It is
+        // drawn full screen behind everything else.
+        assert!(
+            atlas
+                .put_image(
+                    image::RgbaImage::new(256, 256).into(),
+                    Some("background".into()),
+                )
+                .is_ok(),
+            "Atlas should be empty at this point."
+        );
 
         // The load queue is used to send image loading requests to the load
         // thread. The load thread will send the loaded image back to the event
@@ -336,7 +354,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
                     };
 
                     to_event_loop
-                        .send_event(crate::app::Event::ImageLoaded {
+                        .send_event(crate::app::CrateEvent::ImageLoaded {
                             index: tile_index,
                             image,
                             label: uri.0.into(),
@@ -394,6 +412,11 @@ impl<T> MenuScreen<state::Render, T> {
             return;
         }
 
+        if self.menu.children.is_empty() {
+            // navigation is impossible
+            return;
+        }
+
         let old = self.selected_tile;
         match code {
             VirtualKeyCode::Up => {
@@ -446,6 +469,14 @@ impl<T> MenuScreen<state::Render, T> {
         }
     }
 
+    /// Get the background subtexture.
+    pub fn background_sub_texture(&self) -> &SubTexture<T> {
+        match self.subtexture_id_to_subtexture[0].as_ref() {
+            Some(sub_texture) => sub_texture,
+            None => unreachable!("Background not loaded on construction."),
+        }
+    }
+
     /// Select the tile by *instance* index (0-255).
     fn select_by_instance(&mut self, index: u8) -> &Tile {
         self.select_by_tile(self.instance_to_tile[index as usize])
@@ -487,13 +518,11 @@ impl<T> MenuScreen<state::Render, T> {
 
         for (i, instance) in (0..u8::MAX).zip(self.instances.iter()) {
             let bbx = BBox::from_min_max(
-                instance.tile_positions,
+                instance.offset_x_y,
                 vec2 {
                     data: [
-                        instance.tile_positions.data[0]
-                            + self.uniform.edge_length,
-                        instance.tile_positions.data[1]
-                            + self.uniform.edge_length,
+                        instance.offset_x_y.data[0] + self.uniform.edge_length,
+                        instance.offset_x_y.data[1] + self.uniform.edge_length,
                     ],
                     state: std::marker::PhantomData::<state::Good>,
                 },
@@ -556,6 +585,14 @@ impl<T> MenuScreen<state::Render, T> {
         let subtexture_index = subtexture.id.index() as usize;
         log::info!("SubTexture ready: {:?}", subtexture_index);
 
+        if subtexture_index == 0 {
+            // This is the background. We don't need to do anything with it
+            // here except store it.
+            self.subtexture_id_to_subtexture[subtexture_index] =
+                Some(subtexture);
+            return;
+        }
+
         if let Some(old) = self.subtexture_id_to_subtexture[subtexture_index]
             .replace(subtexture)
         {
@@ -617,14 +654,6 @@ impl<T> MenuScreen<state::Render, T> {
                 / (self.n_cols as f32 + 1.0);
             self.camera_y_offset -= (relative_scroll * 24.0) as f32
                 * (self.uniform.edge_length + border);
-
-            let column = self.selected_tile % self.n_cols as u16;
-
-            // FIXME(mdegans): This works, but can cause a brief artifact in the
-            // highlight in some cases. If you click and there is a flash on
-            // some adjacent tile, this is why. I can't think of a better option
-            // at the moment.
-            self.select_by_tile(self.closest_row_tile_index() + column);
 
             log::info!("Cursor speed: {}", self.speed.average());
         }
@@ -909,12 +938,15 @@ impl<T> MenuScreen<state::Render, T> {
         let tiles_offsets_x_y = tiles.zip(offsets_x_y);
 
         // Enumerate the instances and tiles, since we need their indices.
-        let enumerated_instances = (0..u8::MAX).zip(self.instances.iter_mut());
+        let enumerated_instances =
+            (1..u8::MAX).zip(self.instances.iter_mut().skip(1));
         let enumerated_tiles = (start..end).zip(tiles_offsets_x_y);
 
         // Update the <= 256 instances with their corresponding tile and offset.
-        for ((instance_index, instance), (tile_index, (tile, tile_position))) in
-            enumerated_instances.zip(enumerated_tiles)
+        for (
+            (instance_index, instance),
+            (tile_index, (tile, tile_offset_x_y)),
+        ) in enumerated_instances.zip(enumerated_tiles)
         {
             // If the tile has an icon, we should load it.
             if let Some(data) = tile.icon() {
@@ -1007,11 +1039,22 @@ impl<T> MenuScreen<state::Render, T> {
                     // support this yet.
                     instance.offset_u_v = subtexture.uv().min;
                 }
+            } else {
+                // We don't have a SubTextureID for this tile, so we set the
+                // index UV offset to -1.0. This clamps the tile to the edge.
+                // FIXME: This isn't a great solution and only works because the
+                // first tile has a transparent background, but this isn't
+                // guaranteed to be the case. Clamp to color isn't available for
+                // every platform, but might be a better solution.
+                instance.offset_u_v = vec2 {
+                    data: [2.0, 2.0],
+                    state: std::marker::PhantomData::<state::Good>,
+                };
             }
 
             // Update the instance position offset.
-            instance.tile_positions.data[0] = tile_position[0];
-            instance.tile_positions.data[1] = (tile_position[1]
+            instance.offset_x_y.data[0] = tile_offset_x_y[0];
+            instance.offset_x_y.data[1] = (tile_offset_x_y[1]
                 + self.camera_y_offset)
                 * self.uniform.aspect_ratio;
 

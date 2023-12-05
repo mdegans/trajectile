@@ -20,63 +20,7 @@ pub struct Texture {
 static_assertions::assert_impl_all!(Texture: Send, Sync);
 
 impl Texture {
-    pub fn from_bytes_full<'td>(
-        label: std::borrow::Cow<'static, str>,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        bytes: &[u8],
-        sampler_desc: &wgpu::SamplerDescriptor,
-        usage: wgpu::TextureUsages,
-        view_formats: &[wgpu::TextureFormat],
-    ) -> image::ImageResult<Self> {
-        let img = image::load_from_memory(bytes)?;
-        Self::from_image_full(
-            label,
-            device,
-            queue,
-            &img,
-            sampler_desc,
-            usage,
-            view_formats,
-        )
-    }
-
-    /// Create a [`Texture`] from a DynamicImage with the follwing settings:
-    ///
-    /// * address modes are clamp to edge
-    /// * all filters are [`wgpu::FilterMode::Nearest`]
-    ///
-    /// The rest is whatever the default is. Currently the goal is a menu app
-    /// with tiles, and it's 2d so there shouldn't be any mipmaps or anything.
-    ///
-    /// It is easier to
-    pub fn from_image(
-        label: std::borrow::Cow<'static, str>,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        img: &image::DynamicImage,
-    ) -> image::ImageResult<Self> {
-        Self::from_image_full(
-            label,
-            device,
-            queue,
-            img,
-            &wgpu::SamplerDescriptor {
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::FilterMode::Nearest,
-                ..Default::default()
-            },
-            wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            &[],
-        )
-    }
-
-    pub fn from_image_full<'td>(
+    pub fn new<'td>(
         label: std::borrow::Cow<'static, str>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -196,9 +140,5 @@ impl Texture {
             sampler,
             view,
         })
-    }
-
-    pub fn into_wgpu(self) -> wgpu::Texture {
-        self.inner
     }
 }

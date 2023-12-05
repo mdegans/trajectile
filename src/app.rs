@@ -9,14 +9,16 @@ use winit::{
 
 use crate::{
     input::detect_click_flick_drag_drop,
+    menu::MenuScreen,
     model::texture::atlas::{self},
+    object::state,
     window::Window,
 };
 
 /// The [`App`] event type where T is the user event type when
 /// [`App::with_user_event`] is used.
 #[derive(Debug)]
-pub enum Event<T: 'static> {
+pub(crate) enum CrateEvent<T: 'static> {
     /// A request to exit the app.
     Exit,
     /// A `stroke` has been detected from [`DeviceId`].
@@ -89,10 +91,6 @@ pub enum Event<T: 'static> {
         /// [`atlas::SubTexture`].
         image: image::DynamicImage,
     },
-    LoadRom {
-        /// The path to the ROM.
-        path: std::path::PathBuf,
-    },
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg(feature = "command")]
     /// Launch a command.
@@ -102,16 +100,61 @@ pub enum Event<T: 'static> {
         /// The arguments to pass to the command.
         args: Vec<std::path::PathBuf>,
     },
-    /// An [`Asset`] has been loaded
-    // TODO:
-    // AssetLoaded {
-    //     /// The [`Asset`] that was loaded.
-    //     Model: crate::asset::Asset,
-    // },
-    /// User Event.
+    /// App Event.
+    AppEvent {
+        /// The user event.
+        event: Event<T>,
+    },
+}
+
+/// Public event type.
+#[derive(Debug)]
+pub enum Event<T> {
+    /// Redraw event. The user should handle this by redrawing anything that
+    /// needs to be redrawn. This is called once per frame after all other
+    /// events have been handled.
+    Redraw,
+    /// Input event.
+    Input { input: InputEvent },
+    /// Custom user event.
     UserEvent {
         /// The user event.
         event: T,
+    },
+}
+
+/// Input event type.
+#[derive(Debug)]
+pub enum InputEvent {
+    /// Raw [`DeviceEvent`].
+    ///
+    /// [`DeviceEvent`]: winit::event::DeviceEvent
+    DeviceEvent {
+        device_id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    },
+    /// Keyboard input event. When the menu is open, this is handled by the menu
+    /// and not forwarded to the user.
+    KeyboardInput {
+        device_id: winit::event::DeviceId,
+        input: winit::event::KeyboardInput,
+        is_synthetic: bool,
+    },
+    /// Mouse button event. When the menu is open, this is handled by the menu.
+    MouseInput {
+        device_id: winit::event::DeviceId,
+        state: winit::event::ElementState,
+        button: winit::event::MouseButton,
+    },
+    /// Mouse wheel event. When the menu is open, this is handled by the menu.
+    MouseWheel {
+        device_id: winit::event::DeviceId,
+        delta: winit::event::MouseScrollDelta,
+        phase: winit::event::TouchPhase,
+    },
+    /// Modifiers changed. When the menu is open, this is handled by the menu.
+    ModifiersChanged {
+        modifiers: winit::event::ModifiersState,
     },
 }
 
@@ -122,8 +165,8 @@ where
     T: 'static,
 {
     state: AppState<T>,
-    window_state: Window<T>,
-    event_loop: EventLoop<Event<T>>,
+    window: Window<T>,
+    event_loop: EventLoop<CrateEvent<T>>,
 }
 
 /// The state of the app, both [`persistent`]` and [`ephemeral`]`.
@@ -144,19 +187,47 @@ struct PersistentAppState {
 
 /// Ephermal state of the app.
 struct EphemeralAppState<T: 'static> {
-    /// The event loop proxy.
-    proxy: EventLoopProxy<Event<T>>,
-    /// User event handlers.
-    user_event_handlers: Vec<
-        Box<
-            dyn FnMut(
-                &mut Window<T>,
-                &mut PersistentAppState,
-                Instant,
-                &T,
-            ) -> Option<Event<T>>,
-        >,
-    >,
+    /// A channel to send user events to the event loop. This is passed to the
+    /// user event handler and wraps a [`Proxy`].
+    ///
+    /// [`Proxy`]: winit::event_loop::EventLoopProxy
+    channel: Channel<T>,
+    /// Background image.
+    background: Background,
+}
+
+pub struct Background {
+    image: image::DynamicImage,
+    updated: bool,
+}
+
+impl Background {
+    pub fn new() -> Self {
+        Self {
+            image: image::RgbaImage::new(256, 256).into(),
+            updated: true,
+        }
+    }
+
+    pub fn write_to<F>(&mut self, f: F)
+    where
+        F: FnOnce(&mut image::DynamicImage),
+    {
+        f(&mut self.image);
+        self.updated = true;
+    }
+
+    pub(crate) fn handle_update<T>(
+        &mut self,
+        queue: &wgpu::Queue,
+        sub_texture: &atlas::SubTexture<T>,
+        atlas: &atlas::Atlas<T>,
+    ) {
+        if self.updated {
+            self.updated = false;
+            atlas.write_to_subtexture(queue, sub_texture, &self.image);
+        }
+    }
 }
 
 impl<T> AppState<T> {
@@ -165,56 +236,49 @@ impl<T> AppState<T> {
     ///
     /// If there be blocking, start looking here. It's one of these fuckers
     /// below.
-    pub fn on_app_event(
+    pub fn on_crate_event(
         &mut self,
         window: &mut Window<T>,
         instant: Instant,
-        app_event: Event<T>,
+        crate_event: CrateEvent<T>,
     ) -> ControlFlow {
-        match app_event {
-            Event::UserEvent { event } => {
-                // Handle all user supplied callbacks.
-                for cb in &mut self.ephemeral.user_event_handlers.iter_mut() {
-                    // If the callback returns some AppEvent, we need to send
-                    // it back into the main loop. This might be an
-                    // AppEvent::Exit.
-                    if let Some(app_event) =
-                        cb(window, &mut self.persistent, instant, &event)
-                    {
-                        self.ephemeral.proxy.send_event(app_event).ok();
-                    }
-                }
+        match crate_event {
+            CrateEvent::AppEvent { .. } => {
+                panic!("UserEvent should be handled by `App::run`")
             }
-            Event::ImageLoaded {
+            CrateEvent::ImageLoaded {
                 index,
                 image,
                 label,
             } => {
-                window.menu.on_image_loaded(index, image, label);
+                window.menu_screen.on_image_loaded(index, image, label);
             }
-            Event::SubTextureReleased { .. }
-            | Event::SubTextureWrite { .. } => {
-                window.menu.atlas.handle_event(&window.queue, app_event);
+            CrateEvent::SubTextureReleased { .. }
+            | CrateEvent::SubTextureWrite { .. } => {
+                window
+                    .menu_screen
+                    .atlas
+                    .handle_event(&window.queue, crate_event);
             }
-            Event::SubTextureReady { sub_texture, image } => {
-                window.menu.on_sub_texture_ready(sub_texture, image);
+            CrateEvent::SubTextureReady { sub_texture, image } => {
+                window.menu_screen.on_sub_texture_ready(sub_texture, image);
             }
-            Event::Stroke { device_id, stroke } => {
+            CrateEvent::Stroke { device_id, stroke } => {
                 // This can never infinite loop because this function call can
                 // never ever return a Stroke event variant. It saves a trip
                 // through the event loop, which could introduce latency to our
                 // input.
-                return self.on_app_event(
+                return self.on_crate_event(
                     window,
                     instant,
                     detect_click_flick_drag_drop(device_id, stroke),
                 );
             }
-            Event::Click {
+            CrateEvent::Click {
                 device_id,
                 position,
             } => {
-                window.menu.on_click(
+                window.menu_screen.on_click(
                     device_id,
                     position.to_logical(window.scale_factor),
                     &window.config,
@@ -225,7 +289,7 @@ impl<T> AppState<T> {
                     position.to_logical::<f32>(window.scale_factor)
                 );
             }
-            Event::Flick {
+            CrateEvent::Flick {
                 device_id: _,
                 position,
                 x_pps: pps_x,
@@ -237,25 +301,22 @@ impl<T> AppState<T> {
                     (pps_x, pps_y,),
                 );
             }
-            Event::DragDrop {
+            CrateEvent::DragDrop {
                 device_id: _,
                 from,
                 to,
             } => {
                 log::info!("DragDrop event from {from:?} to {to:?}.");
             }
-            Event::LoadRom { path } => {
-                log::info!("LoadRom event for path: {:?}", path);
-            }
             #[cfg(not(target_arch = "wasm32"))]
             #[cfg(feature = "command")]
-            Event::LaunchCommand { exe, args } => {
+            CrateEvent::LaunchCommand { exe, args } => {
                 log::info!("LaunchCommand event for exe: {:?} {:?}", exe, args);
             }
-            Event::Exit => {
+            CrateEvent::Exit => {
                 log::debug!("Exit event");
 
-                window.menu.on_exit();
+                window.menu_screen.on_exit();
 
                 // TODO: The user should handle this event. User wants to exit.
                 // TODO: Save the app state.
@@ -268,11 +329,43 @@ impl<T> AppState<T> {
     }
 }
 
+/// A channel to send user events to the event loop. This is cheap to clone and
+/// can be sent to other threads. Events will be received unless the event loop
+/// has exited, in which case there is a logic error and some thread has
+/// outlived the event loop, which must live in the main thread.
+#[derive(Debug, Clone)]
+pub struct Channel<T: 'static> {
+    inner: EventLoopProxy<CrateEvent<T>>,
+}
+
+impl<T> Channel<T> {
+    pub fn send_event(&self, user_event: T) {
+        self.inner
+            .send_event(CrateEvent::AppEvent {
+                event: Event::UserEvent { event: user_event },
+            })
+            .ok();
+    }
+}
+
 impl<T> App<T> {
     /// Create a new [`App`] with no user data and a default event type.
     pub async fn new() -> Result<App<()>, Box<dyn std::error::Error>> {
+        App::<()>::with_user_event().await
+    }
+
+    /// Get a mutable reference to the [`MenuScreen`].
+    pub fn menu(&mut self) -> &mut MenuScreen<state::Render, T> {
+        &mut self.window.menu_screen
+    }
+
+    /// Create a new [`App`] with a custom user event type.
+    pub async fn with_user_event() -> Result<Self, Box<dyn std::error::Error>>
+    where
+        T: Send,
+    {
         let event_loop =
-            EventLoopBuilder::<Event<()>>::with_user_event().build();
+            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
         let window = WindowBuilder::new()
             .with_title("Trajectile")
             .build(&event_loop)?;
@@ -287,7 +380,7 @@ impl<T> App<T> {
         window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
-            EventLoopBuilder::<Event<T>>::with_user_event().build();
+            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
         Self::from_loop_and_window_state(event_loop, window_state)
     }
 
@@ -300,7 +393,7 @@ impl<T> App<T> {
         T: Send,
     {
         let event_loop =
-            EventLoopBuilder::<Event<T>>::with_user_event().build();
+            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -328,20 +421,22 @@ impl<T> App<T> {
     }
 
     /// Create a new [`App`] from an [`EventLoop`] and a [`WindowState`].
-    pub fn from_loop_and_window_state(
-        event_loop: EventLoop<Event<T>>,
+    pub(crate) fn from_loop_and_window_state(
+        event_loop: EventLoop<CrateEvent<T>>,
         window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             state: AppState {
                 persistent: PersistentAppState {},
                 ephemeral: EphemeralAppState {
-                    proxy: event_loop.create_proxy(),
-                    user_event_handlers: Vec::new(),
+                    channel: Channel {
+                        inner: event_loop.create_proxy(),
+                    },
+                    background: Background::new(),
                 },
             },
             event_loop,
-            window_state,
+            window: window_state,
         })
     }
 
@@ -350,7 +445,16 @@ impl<T> App<T> {
     ///
     ///
     /// [`Proxy`]: https://docs.rs/winit/0.22.2/winit/event_loop/struct.EventLoopProxy.html
-    pub async fn run(mut self) -> ! {
+    pub async fn run<F>(mut self, mut user_event_handler: F) -> !
+    where
+        F: 'static
+            + FnMut(
+                Event<T>,
+                &mut Channel<T>,
+                &mut MenuScreen<state::Render, T>,
+                &mut Background,
+            ),
+    {
         cfg_if::cfg_if! {
             if #[cfg(target_arch = "wasm32")] {
                 std::panic::set_hook(Box::new(console_error_panic_hook::hook));
@@ -366,33 +470,143 @@ impl<T> App<T> {
 
             // handle and dispatch events
             *control_flow = match event {
-                winit::event::Event::UserEvent(app_event) => {
-                    // The app state decides whether we continue or exit.
-                    self.state.on_app_event(
-                        &mut self.window_state,
-                        event_instant,
-                        app_event,
-                    )
+                winit::event::Event::UserEvent(crate_event) => {
+                    match crate_event {
+                        CrateEvent::AppEvent { event } => {
+                            user_event_handler(
+                                event,
+                                &mut self.state.ephemeral.channel,
+                                &mut self.window.menu_screen,
+                                &mut self.state.ephemeral.background,
+                            );
+                            ControlFlow::Wait
+                        }
+                        _ => self.state.on_crate_event(
+                            &mut self.window,
+                            event_instant,
+                            crate_event,
+                        ),
+                    }
+                }
+                winit::event::Event::DeviceEvent { device_id, event } => {
+                    user_event_handler(
+                        Event::Input {
+                            input: InputEvent::DeviceEvent { device_id, event },
+                        },
+                        &mut self.state.ephemeral.channel,
+                        &mut self.window.menu_screen,
+                        &mut self.state.ephemeral.background,
+                    );
+                    ControlFlow::Wait
                 }
                 winit::event::Event::WindowEvent { window_id, event } => {
-                    // This might, in turn, generate AppEvents.
-                    self.window_state.on_window_event(
-                        event_instant,
-                        window_id,
-                        event,
-                    );
+                    if self.window.menu_screen.visible {
+                        self.window.on_window_event(
+                            event_instant,
+                            window_id,
+                            event,
+                        );
+                    } else {
+                        match event {
+                            // TODO:
+                            winit::event::WindowEvent::MouseInput {
+                                device_id,
+                                state,
+                                button,
+                                ..
+                            } => {
+                                user_event_handler(
+                                    Event::Input {
+                                        input: InputEvent::MouseInput {
+                                            device_id,
+                                            state,
+                                            button,
+                                        },
+                                    },
+                                    &mut self.state.ephemeral.channel,
+                                    &mut self.window.menu_screen,
+                                    &mut self.state.ephemeral.background,
+                                );
+                            }
+                            winit::event::WindowEvent::MouseWheel {
+                                device_id,
+                                delta,
+                                phase,
+                                ..
+                            } => {
+                                user_event_handler(
+                                    Event::Input {
+                                        input: InputEvent::MouseWheel {
+                                            device_id,
+                                            delta,
+                                            phase,
+                                        },
+                                    },
+                                    &mut self.state.ephemeral.channel,
+                                    &mut self.window.menu_screen,
+                                    &mut self.state.ephemeral.background,
+                                );
+                            }
+                            winit::event::WindowEvent::KeyboardInput {
+                                device_id,
+                                input,
+                                is_synthetic,
+                            } => {
+                                user_event_handler(
+                                    Event::Input {
+                                        input: InputEvent::KeyboardInput {
+                                            device_id,
+                                            input,
+                                            is_synthetic,
+                                        },
+                                    },
+                                    &mut self.state.ephemeral.channel,
+                                    &mut self.window.menu_screen,
+                                    &mut self.state.ephemeral.background,
+                                );
+                            }
+                            // All other events are handled by the window state.
+                            event => self.window.on_window_event(
+                                event_instant,
+                                window_id,
+                                event,
+                            ),
+                        }
+                    }
 
                     // Wait for the next event.
                     ControlFlow::Wait
                 }
                 winit::event::Event::RedrawRequested(_) => {
+                    // Call the user event handler with a redraw event.
+                    user_event_handler(
+                        Event::Redraw,
+                        &mut self.state.ephemeral.channel,
+                        &mut self.window.menu_screen,
+                        &mut self.state.ephemeral.background,
+                    );
+
+                    if !matches!(control_flow, ControlFlow::ExitWithCode(_)) {
+                        // Update background.
+                        self.state.ephemeral.background.handle_update(
+                            &self.window.queue,
+                            // If exit has been triggered, the subtexture may
+                            // not exist and this call will cause a panic. This
+                            // is why we check to see if Exit has been triggered
+                            // before calling... This could be designed better.
+                            // FIXME: find a better way to do this.
+                            &self.window.menu_screen.background_sub_texture(),
+                            &self.window.menu_screen.atlas,
+                        );
+                    }
+
                     // we don't count this as an event for the purposes of
                     // updating last_update (because it would cause an infinite
                     // loop)
                     //
                     // Here is the only place we render, and only if the window
                     // isn't occluded. The render call decides the control flow.
-                    self.window_state.render(event_instant).unwrap()
+                    self.window.render(event_instant).unwrap()
                 }
                 // redraw if main events cleared
                 winit::event::Event::MainEventsCleared => {
@@ -403,14 +617,14 @@ impl<T> App<T> {
                     // and consumes 100% CPU. Ask me how I know :)
                     //
                     // TL;DR: This blocks the event loop until the next event.
-                    self.window_state.window.request_redraw();
+                    self.window.window.request_redraw();
 
                     // RedrawRequested should be the next event, so we'll
                     // continue to the next event.
                     ControlFlow::Wait
                 }
                 _ => ControlFlow::Wait,
-            }
+            };
         });
     }
 }

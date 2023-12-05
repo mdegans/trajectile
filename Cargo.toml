@@ -8,9 +8,6 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[[bin]]
-name = "test_window"
-
 [dependencies]
 # required dependencies
 bitflags = "2.4.0"

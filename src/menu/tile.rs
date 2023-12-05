@@ -19,6 +19,7 @@ const EXIT_256_PNG: &[u8] = include_bytes!("../../assets/exit_256.png");
 /// `Bounds` in [`Tile`]s in the X and Y directions.
 #[derive(Debug, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub struct Bounds(BBox<state::Good, u8, 2>);
 impl Default for Bounds {
     fn default() -> Self {
@@ -61,9 +62,9 @@ impl<'de> Deserialize<'de> for Bounds {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Default, Debug, PartialEq, derive_more::IsVariant)]
 pub enum Tile {
-    /// Will fire an exit event [`on_activate`].
+    /// Exit the [`App`].
     ///
-    /// [`on_activate`]: Tile::on_activate
+    /// [`App`]: crate::app::App
     #[default]
     Exit,
     /// A [`Spacer`] is empty space.
@@ -120,25 +121,27 @@ impl Tile {
 
     /// Fires an event when the tile is activated (by clicking or tapping or
     /// whatever)
-    pub fn on_activate<T>(&self, proxy: EventLoopProxy<crate::app::Event<T>>)
-    where
+    pub(crate) fn on_activate<T>(
+        &self,
+        proxy: EventLoopProxy<crate::app::CrateEvent<T>>,
+    ) where
         T: 'static,
     {
         match self {
             Tile::Exit => {
-                proxy.send_event(crate::app::Event::Exit).ok();
+                proxy.send_event(crate::app::CrateEvent::Exit).ok();
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            #[cfg(feature = "command")]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "command"))]
             Tile::Command { exe, args, .. } => {
                 proxy
-                    .send_event(crate::app::Event::LaunchCommand {
+                    .send_event(crate::app::CrateEvent::LaunchCommand {
                         exe: exe.clone(),
                         args: args.clone(),
                     })
                     .ok();
             }
-            _ => {}
+            Tile::Menu { menu: _ } => todo!("submenu support"),
+            Tile::Color { .. } | Tile::Image { .. } | Tile::Spacer { .. } => {}
         }
     }
 

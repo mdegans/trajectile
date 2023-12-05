@@ -18,13 +18,13 @@ const FLICK_MIN_VELOCITY: f64 = 100000.0;
 pub(crate) fn detect_click_flick_drag_drop<T>(
     device_id: DeviceId,
     stroke: Vec<(Instant, Touch)>,
-) -> app::Event<T> {
+) -> app::CrateEvent<T> {
     log::info!("Stroke with {} elements detected.", stroke.len());
 
     let is_click = stroke.len() < CLICK_MAX_LEN;
 
     if is_click {
-        return app::Event::Click {
+        return app::CrateEvent::Click {
             device_id: device_id.clone(),
             // The initial position of the stroke
             // is the position of the click.
@@ -47,7 +47,7 @@ pub(crate) fn detect_click_flick_drag_drop<T>(
         let v = d / duration.as_secs_f64();
         log::info!("Stroke velocity: {:?}", v);
         if v > FLICK_MIN_VELOCITY {
-            return app::Event::Flick {
+            return app::CrateEvent::Flick {
                 device_id: device_id.clone(),
                 // So, in the event of a flick of high velocity, the last
                 // location isn't accurate, so we use the second to last if it
@@ -61,7 +61,7 @@ pub(crate) fn detect_click_flick_drag_drop<T>(
                 y_pps: pps_y,
             };
         } else {
-            return app::Event::DragDrop {
+            return app::CrateEvent::DragDrop {
                 device_id: device_id.clone(),
                 from: stroke[0].1.location,
                 // unwrap can never panic here because if we have reached this
