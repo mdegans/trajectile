@@ -175,7 +175,7 @@ where
             Ok(center) => center,
             Err(_) => {
                 // It shouldn't be possible for a point in between two Good
-                // points to be inGood, so this *should* never panic.
+                // points to be Bad, so this *should* never panic.
                 panic!("Incorrect assumption about the center of a bbox.")
             }
         }

@@ -111,13 +111,14 @@ pub struct Window<T: 'static> {
 
 impl<T: 'static> Window<T> {
     pub(crate) async fn new(
-        window: winit::window::Window,
+        menu: Menu,
+        winit_window: winit::window::Window,
         proxy: EventLoopProxy<crate::app::CrateEvent<T>>,
     ) -> Result<Self, Box<dyn std::error::Error>>
     where
         T: Send,
     {
-        let size = window.inner_size();
+        let size = winit_window.inner_size();
 
         // The instance is a handle to our GPU
         // Backends::all => Vulkan + Metal + DX12 + Browser WebGPU
@@ -130,7 +131,8 @@ impl<T: 'static> Window<T> {
         //
         // The surface needs to live as long as the window that created it.
         // State owns the window so this should be safe.
-        let surface = unsafe { instance.create_surface(&window) }.unwrap();
+        let surface =
+            unsafe { instance.create_surface(&winit_window) }.unwrap();
 
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -196,12 +198,8 @@ impl<T: 'static> Window<T> {
                     | wgpu::BufferUsages::COPY_DST,
             });
 
-        let mut menu_screen = MenuScreen::new(
-            Menu::new("Main Menu").add_exit().add_exit(),
-            &device,
-            &queue,
-            proxy.clone(),
-        );
+        let mut menu_screen =
+            MenuScreen::new(menu, &device, &queue, proxy.clone());
         menu_screen.uniform.aspect_ratio =
             config.width as f32 / config.height as f32;
 
@@ -248,9 +246,9 @@ impl<T: 'static> Window<T> {
             queue,
             device,
             render_pipeline,
-            scale_factor: window.scale_factor(),
+            scale_factor: winit_window.scale_factor(),
             proxy,
-            window,
+            window: winit_window,
         })
     }
 

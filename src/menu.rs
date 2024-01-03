@@ -913,8 +913,8 @@ impl<T> MenuScreen<state::Render, T> {
 
     /// Update the tile instances.
     fn update_instances(&mut self, queue: &wgpu::Queue) {
-        // The start of the sliding window of 256 instances is the closest tile
-        // to the center of the screen minus 127.
+        // The start child index of the sliding window of 256 instances is the
+        // closest tile to the center of the screen minus 127.
         let start = self.closest_row_tile_index().saturating_sub(127);
         let end = start
             .saturating_add(255)
@@ -922,7 +922,8 @@ impl<T> MenuScreen<state::Render, T> {
         debug_assert!(end - start <= u8::MAX as u16);
 
         // Clear any stale instances outside of the sliding window. This is only
-        // needed at the end.
+        // needed at the end. Otherwise there are visual artifacts at the end of
+        // the menu.
         for instance in &mut self.instances[(end - start) as usize..] {
             *instance = Instance::default();
         }
@@ -981,8 +982,6 @@ impl<T> MenuScreen<state::Render, T> {
                 }
             }
             // If the tile is an image tile, we submit it to the load queue.
-            // FIXME: We are cloning this string in a fairly hot loop. We should
-            // probably use a Cow or something.
             if let Tile::Image { image, uri } = tile {
                 if let Some(image) = image.take() {
                     // The tile has a cached image, so we take it and send it to

@@ -108,12 +108,8 @@ impl Tile {
     pub const fn color(&self) -> vec4<f32> {
         match self {
             Tile::Color { color } => *color,
-            Tile::Exit => vec4 {
-                data: [0.0, 0.0, 0.0, 1.0],
-                state: PhantomData,
-            },
             _ => vec4 {
-                data: [0.0, 0.0, 0.0, 1.0],
+                data: [0.0, 0.0, 0.0, 0.0],
                 state: PhantomData,
             },
         }

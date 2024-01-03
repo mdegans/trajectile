@@ -13,6 +13,7 @@ use crate::{
     model::texture::atlas::{self},
     object::state,
     window::Window,
+    Menu,
 };
 
 /// The [`App`] event type where T is the user event type when
@@ -354,6 +355,36 @@ impl<T> App<T> {
         App::<()>::with_user_event().await
     }
 
+    /// Create a new [`App`] from a [`Menu`].
+    pub async fn from_menu(
+        menu: Menu,
+    ) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        T: Send,
+    {
+        let event_loop =
+            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
+        let winit_window = WindowBuilder::new()
+            .with_title("Trajectile")
+            .build(&event_loop)?;
+        let window_state =
+            Window::new(menu, winit_window, event_loop.create_proxy()).await?;
+
+        Ok(Self {
+            state: AppState {
+                persistent: PersistentAppState {},
+                ephemeral: EphemeralAppState {
+                    channel: Channel {
+                        inner: event_loop.create_proxy(),
+                    },
+                    background: Background::new(),
+                },
+            },
+            event_loop,
+            window: window_state,
+        })
+    }
+
     /// Get a mutable reference to the [`MenuScreen`].
     pub fn menu(&mut self) -> &mut MenuScreen<state::Render, T> {
         &mut self.window.menu_screen
@@ -370,9 +401,10 @@ impl<T> App<T> {
             .with_title("Trajectile")
             .build(&event_loop)?;
         let window_state =
-            Window::new(window, event_loop.create_proxy()).await?;
+            Window::new(Menu::default(), window, event_loop.create_proxy())
+                .await?;
 
-        App::from_loop_and_window_state(event_loop, window_state)
+        App::from_loop_and_window(event_loop, window_state)
     }
 
     /// Create a new [`App`] from a [`Window`].
@@ -381,13 +413,13 @@ impl<T> App<T> {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
             EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
-        Self::from_loop_and_window_state(event_loop, window_state)
+        Self::from_loop_and_window(event_loop, window_state)
     }
 
     /// Create a new [`App`] from a [`winit::window::Window`]. This is the only
     /// entrypoint that works on web.
-    pub async fn from_window(
-        window: winit::window::Window,
+    pub async fn from_winit(
+        winit_window: winit::window::Window,
     ) -> Result<Self, Box<dyn std::error::Error>>
     where
         T: Send,
@@ -400,28 +432,32 @@ impl<T> App<T> {
             // Winit prevents sizing with CSS, so we have to set
             // the size manually when on web.
             use winit::dpi::PhysicalSize;
-            window.set_inner_size(PhysicalSize::new(450, 400));
+            winit_window.set_inner_size(PhysicalSize::new(450, 400));
 
             use winit::platform::web::WindowExtWebSys;
             web_sys::window()
                 .and_then(|win| win.document())
                 .and_then(|doc| {
                     let dst = doc.get_element_by_id("wasm-example")?;
-                    let canvas = web_sys::Element::from(window.canvas());
+                    let canvas = web_sys::Element::from(winit_window.canvas());
                     dst.append_child(&canvas).ok()?;
                     Some(())
                 })
                 .expect("Couldn't append canvas to document body.");
         }
 
-        let window_state =
-            Window::new(window, event_loop.create_proxy()).await?;
+        let window = Window::new(
+            Menu::default(),
+            winit_window,
+            event_loop.create_proxy(),
+        )
+        .await?;
 
-        Self::from_loop_and_window_state(event_loop, window_state)
+        Self::from_loop_and_window(event_loop, window)
     }
 
     /// Create a new [`App`] from an [`EventLoop`] and a [`WindowState`].
-    pub(crate) fn from_loop_and_window_state(
+    pub(crate) fn from_loop_and_window(
         event_loop: EventLoop<CrateEvent<T>>,
         window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {

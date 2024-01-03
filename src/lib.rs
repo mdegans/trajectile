@@ -6,3 +6,5 @@ pub(crate) mod object;
 pub(crate) mod window;
 
 pub mod app;
+
+pub use menu::Menu;

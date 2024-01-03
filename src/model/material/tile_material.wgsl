@@ -71,13 +71,6 @@ struct VertexOutput {
 // the tile "correctly" if we're clever with our UV coords. We don't need to
 // blur the inside of the tile.
 
-const BACKGROUND_VERTEX_POSITIONS = array<vec2<f32>, 4>(
-    vec2<f32>(0.0, 0.0),
-    vec2<f32>(1.0, 0.0),
-    vec2<f32>(0.0, 1.0),
-    vec2<f32>(1.0, 1.0),
-);
-
 @vertex
 fn vs_main(
     in: VertexInput,
@@ -93,8 +86,9 @@ fn vs_main(
     // * edge_length.
     if in.instance_index == u32(0) {
         // The first instance is the background. It is drawn behind everything.
-        // out.p.x = (in.p.x * 2.0) - 1.0;
-        // out.p.y = (in.p.y * 2.0 * menu.aspect_ratio) + 1.0;
+        // TODO: find a better way to do this. A separate shader is one way, but
+        // this way there is only one shader and only one pass. There doesn't
+        // seem to be a performance hit, but it's kind of weird.
         switch in.vertex_index {
             case 0u: {
                 out.p.x = -1.0;
@@ -117,12 +111,6 @@ fn vs_main(
                 out.p = vec4<f32>(0.0, 0.0, 0.0, 0.0);
             }
         }
-        
-        // Out color is the identity color, because we multiply in the fragment
-        // shader.
-        // TODO: I think we can do it with addition, but every time I try I
-        // break the blending. It isn't very important. It's just bothering me.
-        out.color = vec4<f32>(1.0, 1.0, 1.0, 1.0);
     } else {
         // The rest of the instances are tiles. They are drawn on top of the
         // background.
@@ -132,11 +120,10 @@ fn vs_main(
         // Base color is the instance color.
         out.color = instance.color;
 
-        // Which is multiplied by the menu visibility.
-        out.color.w *= menu.visibility;
-        out.color.x *= menu.visibility;
-        out.color.y *= menu.visibility;
-        out.color.z *= menu.visibility;
+        out.color.w -= (1.0 - menu.visibility);
+        out.color.x -= (1.0 - menu.visibility);
+        out.color.y -= (1.0 - menu.visibility);
+        out.color.z -= (1.0 - menu.visibility);
     }
 
     // Instances with a higher index are drawn on top.
@@ -157,7 +144,7 @@ var s_diffuse: sampler;
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var sample = textureSample(t_diffuse, s_diffuse, in.uv);
 
-    sample *= in.color;
+    sample += in.color;
 
     if window.touchpad_pressure > 0.0 {
         // Cursor shadow.

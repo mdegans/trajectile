@@ -47,6 +47,27 @@
         {
             "type": "lldb",
             "request": "launch",
+            "name": "Debug executable 'menu'",
+            "cargo": {
+                "args": [
+                    "build",
+                    "--example=menu",
+                    "--package=trajectile"
+                ],
+                "filter": {
+                    "name": "menu",
+                    "kind": "example"
+                }
+            },
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "env": {
+                "RUST_LOG": "info"
+            }
+        },
+        {
+            "type": "lldb",
+            "request": "launch",
             "name": "Debug unit tests in executable 'test_window'",
             "cargo": {
                 "args": [
