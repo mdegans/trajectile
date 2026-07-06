@@ -21,8 +21,9 @@ cargo check                       # currently compiles with warnings, zero error
 
 Wasm: build with `wasm-pack build --target web` (output goes to `pkg/`), then
 serve the repo root and open `index.html`, which imports `./pkg/trajectile.js`.
-Note `Cargo.toml` pins wgpu 0.16.3 for native but 0.17 (with the `webgl`
-feature) for wasm32 — a version skew to be aware of when touching wgpu APIs.
+Known broken: the `cfg(target_arch = "wasm32")` block in `App::from_winit`
+still uses winit 0.28 APIs (`set_inner_size`, infallible `canvas()`) and needs
+updating before wasm builds work again.
 
 Features: `default = ["command", "save_load"]`. `save_load` pulls in
 serde + toml for menu (de)serialization (`Menu::to_toml`/`from_toml`).
@@ -72,7 +73,9 @@ API is `app::*` plus the re-exported `Menu`):
   `material` (the `Material` trait, `TileMaterial`, and the only shader,
   `model/material/tile_material.wgsl`). Background and tiles render in a
   single pass; the shader is instance-based and also does the cursor shadow
-  effect. Text rendering comes from the `glyphon` crate.
+  effect. There is no text rendering yet (a `glyphon` dependency existed but
+  was unused and has been removed; re-add a wgpu-compatible version when
+  tile labels happen).
 
 - **`geometry/`** — `point` (vec1/vec2 wrappers) and `b_box` (bounding
   boxes and grid math).
