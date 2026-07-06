@@ -124,6 +124,7 @@ impl Texture {
         let texture = device.create_texture_with_data(
             queue,
             &texture_descriptor,
+            wgpu::util::TextureDataOrder::default(),
             img.as_bytes(),
         );
 

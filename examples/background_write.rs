@@ -33,10 +33,12 @@ pub async fn run() -> ! {
         // Input events are sent when the user interacts with the app. Keyboard,
         // mouse, touch, and gamepad events should be handled here.
         Event::Input { input } => match input {
-            InputEvent::KeyboardInput { input, .. } => {
-                match (input.virtual_keycode, input.state) {
+            InputEvent::KeyboardInput { event, .. } => {
+                match (event.physical_key, event.state) {
                     (
-                        Some(winit::event::VirtualKeyCode::Escape),
+                        winit::keyboard::PhysicalKey::Code(
+                                winit::keyboard::KeyCode::Escape,
+                            ),
                         winit::event::ElementState::Pressed,
                     ) => {
                         // The menu can be manipulated through the `menu`
@@ -45,7 +47,7 @@ pub async fn run() -> ! {
                         menu.toggle();
                     }
                     _ => {
-                        dbg!(input);
+                        dbg!(event);
                     }
                 }
             }

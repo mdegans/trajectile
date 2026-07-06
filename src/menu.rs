@@ -6,8 +6,8 @@ use winit::{
     dpi::LogicalPosition,
     event::{
         DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase,
-        VirtualKeyCode,
     },
+    keyboard::KeyCode,
 };
 
 use std::{
@@ -399,11 +399,11 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
 
 impl<T> MenuScreen<state::Render, T> {
     /// Handle keyboard input.
-    pub fn navigate(&mut self, code: VirtualKeyCode)
+    pub fn navigate(&mut self, code: KeyCode)
     where
         T: 'static,
     {
-        if matches!(code, VirtualKeyCode::Escape) {
+        if matches!(code, KeyCode::Escape) {
             self.toggle();
             return;
         }
@@ -419,7 +419,7 @@ impl<T> MenuScreen<state::Render, T> {
 
         let old = self.selected_tile;
         match code {
-            VirtualKeyCode::Up => {
+            KeyCode::ArrowUp => {
                 if self.n_cols as u16 > self.selected_tile {
                     // Wrap around to last
                     self.selected_tile =
@@ -428,7 +428,7 @@ impl<T> MenuScreen<state::Render, T> {
                     self.selected_tile -= self.n_cols as u16;
                 }
             }
-            VirtualKeyCode::Down => {
+            KeyCode::ArrowDown => {
                 if self.selected_tile + self.n_cols as u16
                     >= self.menu.children.len() as u16
                 {
@@ -438,7 +438,7 @@ impl<T> MenuScreen<state::Render, T> {
                     self.selected_tile += self.n_cols as u16;
                 }
             }
-            VirtualKeyCode::Left => {
+            KeyCode::ArrowLeft => {
                 if self.selected_tile != 0 {
                     self.selected_tile -= 1;
                 } else {
@@ -446,17 +446,17 @@ impl<T> MenuScreen<state::Render, T> {
                     self.selected_tile = self.menu.children.len() as u16 - 1;
                 }
             }
-            VirtualKeyCode::Right => {
+            KeyCode::ArrowRight => {
                 self.selected_tile = self.selected_tile + 1;
             }
-            VirtualKeyCode::Return => {
+            KeyCode::Enter => {
                 self.menu.children[self.selected_tile as usize]
                     .on_activate(self.proxy.clone());
             }
-            VirtualKeyCode::Equals | VirtualKeyCode::NumpadAdd => {
+            KeyCode::Equal | KeyCode::NumpadAdd => {
                 self.zoom_in();
             }
-            VirtualKeyCode::Minus | VirtualKeyCode::NumpadSubtract => {
+            KeyCode::Minus | KeyCode::NumpadSubtract => {
                 self.zoom_out();
             }
             _ => {}

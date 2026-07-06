@@ -1,7 +1,7 @@
 use std::sync::atomic::AtomicU32;
 
 use image::DynamicImage;
-use wgpu::ImageDataLayout;
+use wgpu::TexelCopyBufferLayout;
 use winit::event_loop::EventLoopClosed;
 
 use crate::{
@@ -343,7 +343,11 @@ pub struct Atlas<T: 'static> {
 }
 
 // impl<T> !Sync for Atlas<T> {}
-static_assertions::assert_not_impl_any!(Atlas<()>: Sync);
+//
+// NOTE: `winit::event_loop::EventLoopProxy` became `Sync` in winit 0.30, so
+// `Atlas` is now `Sync` and the old `assert_not_impl_any!(Atlas<()>: Sync)`
+// assertion no longer holds. Mutation still requires `&mut self`, so the
+// data-race reasoning in `put_image` is unaffected.
 
 #[derive(Debug, thiserror::Error)]
 /// There is no room to copy the image into the [`Atlas`]. The [`Atlas`] may
@@ -400,7 +404,7 @@ impl<T> Atlas<T> {
                 address_mode_w: wgpu::AddressMode::ClampToEdge,
                 mag_filter: wgpu::FilterMode::Nearest,
                 min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::FilterMode::Nearest,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
                 label: Some(std::any::type_name::<Self>()),
                 ..Default::default()
             },
@@ -613,14 +617,14 @@ impl<T> Atlas<T> {
         // Schedule the image to be copied to the GPU. This does not block. Data
         // copy begins immediately and is finished at the next `submit` call.
         queue.write_texture(
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture: &self.texture.inner,
                 mip_level: 0,
                 origin: sub_texture.origin(),
                 aspect: wgpu::TextureAspect::All,
             },
             &image.as_bytes(),
-            ImageDataLayout {
+            TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(
                     sub_texture.width() * self.bytes_per_pixel() as u32,

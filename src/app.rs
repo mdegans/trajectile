@@ -3,8 +3,7 @@ use std::{borrow::Cow, time::Instant};
 use winit::{
     dpi::PhysicalPosition,
     event::Touch,
-    event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy},
-    window::WindowBuilder,
+    event_loop::{ControlFlow, EventLoop, EventLoopProxy},
 };
 
 use crate::{
@@ -138,7 +137,7 @@ pub enum InputEvent {
     /// and not forwarded to the user.
     KeyboardInput {
         device_id: winit::event::DeviceId,
-        input: winit::event::KeyboardInput,
+        event: winit::event::KeyEvent,
         is_synthetic: bool,
     },
     /// Mouse button event. When the menu is open, this is handled by the menu.
@@ -155,7 +154,7 @@ pub enum InputEvent {
     },
     /// Modifiers changed. When the menu is open, this is handled by the menu.
     ModifiersChanged {
-        modifiers: winit::event::ModifiersState,
+        modifiers: winit::keyboard::ModifiersState,
     },
 }
 
@@ -237,12 +236,15 @@ impl<T> AppState<T> {
     ///
     /// If there be blocking, start looking here. It's one of these fuckers
     /// below.
+    /// Returns the [`ControlFlow`] to set, or `None` if the event loop should
+    /// exit (`ControlFlow::Exit` no longer exists in winit 0.30; the caller
+    /// must call `ActiveEventLoop::exit` instead).
     pub fn on_crate_event(
         &mut self,
         window: &mut Window<T>,
         instant: Instant,
         crate_event: CrateEvent<T>,
-    ) -> ControlFlow {
+    ) -> Option<ControlFlow> {
         match crate_event {
             CrateEvent::AppEvent { .. } => {
                 panic!("UserEvent should be handled by `App::run`")
@@ -322,11 +324,11 @@ impl<T> AppState<T> {
                 // TODO: The user should handle this event. User wants to exit.
                 // TODO: Save the app state.
 
-                return ControlFlow::Exit;
+                return None;
             }
         };
 
-        ControlFlow::Wait
+        Some(ControlFlow::Wait)
     }
 }
 
@@ -363,10 +365,12 @@ impl<T> App<T> {
         T: Send,
     {
         let event_loop =
-            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
-        let winit_window = WindowBuilder::new()
-            .with_title("Trajectile")
-            .build(&event_loop)?;
+            EventLoop::<CrateEvent<T>>::with_user_event().build()?;
+        #[allow(deprecated)]
+        let winit_window = event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Trajectile"),
+        )?;
         let window_state =
             Window::new(menu, winit_window, event_loop.create_proxy()).await?;
 
@@ -396,10 +400,12 @@ impl<T> App<T> {
         T: Send,
     {
         let event_loop =
-            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
-        let window = WindowBuilder::new()
-            .with_title("Trajectile")
-            .build(&event_loop)?;
+            EventLoop::<CrateEvent<T>>::with_user_event().build()?;
+        #[allow(deprecated)]
+        let window = event_loop.create_window(
+            winit::window::Window::default_attributes()
+                .with_title("Trajectile"),
+        )?;
         let window_state =
             Window::new(Menu::default(), window, event_loop.create_proxy())
                 .await?;
@@ -412,7 +418,7 @@ impl<T> App<T> {
         window_state: Window<T>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let event_loop =
-            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
+            EventLoop::<CrateEvent<T>>::with_user_event().build()?;
         Self::from_loop_and_window(event_loop, window_state)
     }
 
@@ -425,7 +431,7 @@ impl<T> App<T> {
         T: Send,
     {
         let event_loop =
-            EventLoopBuilder::<CrateEvent<T>>::with_user_event().build();
+            EventLoop::<CrateEvent<T>>::with_user_event().build()?;
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -500,167 +506,193 @@ impl<T> App<T> {
             }
         }
 
-        // Run the event loop
-        self.event_loop.run(move |event, _, control_flow| {
-            let event_instant = Instant::now();
+        // Run the event loop. `EventLoop::run` is deprecated in winit 0.30 in
+        // favor of `run_app`, but we keep the closure-based event loop.
+        #[allow(deprecated)]
+        self.event_loop
+            .run(move |event, elwt| {
+                let event_instant = Instant::now();
 
-            // handle and dispatch events
-            *control_flow = match event {
-                winit::event::Event::UserEvent(crate_event) => {
-                    match crate_event {
-                        CrateEvent::AppEvent { event } => {
-                            user_event_handler(
-                                event,
-                                &mut self.state.ephemeral.channel,
-                                &mut self.window.menu_screen,
-                                &mut self.state.ephemeral.background,
-                            );
-                            ControlFlow::Wait
-                        }
-                        _ => self.state.on_crate_event(
-                            &mut self.window,
-                            event_instant,
-                            crate_event,
-                        ),
-                    }
-                }
-                winit::event::Event::DeviceEvent { device_id, event } => {
-                    user_event_handler(
-                        Event::Input {
-                            input: InputEvent::DeviceEvent { device_id, event },
-                        },
-                        &mut self.state.ephemeral.channel,
-                        &mut self.window.menu_screen,
-                        &mut self.state.ephemeral.background,
-                    );
-                    ControlFlow::Wait
-                }
-                winit::event::Event::WindowEvent { window_id, event } => {
-                    if self.window.menu_screen.visible {
-                        self.window.on_window_event(
-                            event_instant,
-                            window_id,
-                            event,
-                        );
-                    } else {
-                        match event {
-                            // TODO:
-                            winit::event::WindowEvent::MouseInput {
-                                device_id,
-                                state,
-                                button,
-                                ..
-                            } => {
+                // handle and dispatch events. `None` means exit.
+                let control_flow: Option<ControlFlow> = match event {
+                    winit::event::Event::UserEvent(crate_event) => {
+                        match crate_event {
+                            CrateEvent::AppEvent { event } => {
                                 user_event_handler(
-                                    Event::Input {
-                                        input: InputEvent::MouseInput {
-                                            device_id,
-                                            state,
-                                            button,
-                                        },
-                                    },
+                                    event,
                                     &mut self.state.ephemeral.channel,
                                     &mut self.window.menu_screen,
                                     &mut self.state.ephemeral.background,
                                 );
+                                Some(ControlFlow::Wait)
                             }
-                            winit::event::WindowEvent::MouseWheel {
-                                device_id,
-                                delta,
-                                phase,
-                                ..
-                            } => {
-                                user_event_handler(
-                                    Event::Input {
-                                        input: InputEvent::MouseWheel {
-                                            device_id,
-                                            delta,
-                                            phase,
-                                        },
-                                    },
-                                    &mut self.state.ephemeral.channel,
-                                    &mut self.window.menu_screen,
-                                    &mut self.state.ephemeral.background,
-                                );
-                            }
-                            winit::event::WindowEvent::KeyboardInput {
-                                device_id,
-                                input,
-                                is_synthetic,
-                            } => {
-                                user_event_handler(
-                                    Event::Input {
-                                        input: InputEvent::KeyboardInput {
-                                            device_id,
-                                            input,
-                                            is_synthetic,
-                                        },
-                                    },
-                                    &mut self.state.ephemeral.channel,
-                                    &mut self.window.menu_screen,
-                                    &mut self.state.ephemeral.background,
-                                );
-                            }
-                            // All other events are handled by the window state.
-                            event => self.window.on_window_event(
+                            _ => self.state.on_crate_event(
+                                &mut self.window,
                                 event_instant,
-                                window_id,
-                                event,
+                                crate_event,
                             ),
                         }
                     }
-
-                    // Wait for the next event.
-                    ControlFlow::Wait
-                }
-                winit::event::Event::RedrawRequested(_) => {
-                    // Call the user event handler with a redraw event.
-                    user_event_handler(
-                        Event::Redraw,
-                        &mut self.state.ephemeral.channel,
-                        &mut self.window.menu_screen,
-                        &mut self.state.ephemeral.background,
-                    );
-
-                    if !matches!(control_flow, ControlFlow::ExitWithCode(_)) {
-                        // Update background.
-                        self.state.ephemeral.background.handle_update(
-                            &self.window.queue,
-                            // If exit has been triggered, the subtexture may
-                            // not exist and this call will cause a panic. This
-                            // is why we check to see if Exit has been triggered
-                            // before calling... This could be designed better.
-                            // FIXME: find a better way to do this.
-                            &self.window.menu_screen.background_sub_texture(),
-                            &self.window.menu_screen.atlas,
+                    winit::event::Event::DeviceEvent { device_id, event } => {
+                        user_event_handler(
+                            Event::Input {
+                                input: InputEvent::DeviceEvent {
+                                    device_id,
+                                    event,
+                                },
+                            },
+                            &mut self.state.ephemeral.channel,
+                            &mut self.window.menu_screen,
+                            &mut self.state.ephemeral.background,
                         );
+                        Some(ControlFlow::Wait)
                     }
+                    winit::event::Event::WindowEvent {
+                        window_id,
+                        event:
+                            winit::event::WindowEvent::RedrawRequested,
+                    } => {
+                        let _ = window_id;
+                        // Call the user event handler with a redraw event.
+                        user_event_handler(
+                            Event::Redraw,
+                            &mut self.state.ephemeral.channel,
+                            &mut self.window.menu_screen,
+                            &mut self.state.ephemeral.background,
+                        );
 
-                    // we don't count this as an event for the purposes of
-                    // updating last_update (because it would cause an infinite
-                    // loop)
-                    //
-                    // Here is the only place we render, and only if the window
-                    // isn't occluded. The render call decides the control flow.
-                    self.window.render(event_instant).unwrap()
-                }
-                // redraw if main events cleared
-                winit::event::Event::MainEventsCleared => {
-                    // We only want to redraw if there are no events to process.
-                    // Otherwise, we'll redraw too often and it'll slow down the
-                    // main loop. This right here limits the speed of the entire
-                    // event loop. Otherwise the loop spins as fast as it can
-                    // and consumes 100% CPU. Ask me how I know :)
-                    //
-                    // TL;DR: This blocks the event loop until the next event.
-                    self.window.window.request_redraw();
+                        if !elwt.exiting() {
+                            // Update background.
+                            self.state.ephemeral.background.handle_update(
+                                &self.window.queue,
+                                // If exit has been triggered, the subtexture may
+                                // not exist and this call will cause a panic. This
+                                // is why we check to see if Exit has been triggered
+                                // before calling... This could be designed better.
+                                // FIXME: find a better way to do this.
+                                &self
+                                    .window
+                                    .menu_screen
+                                    .background_sub_texture(),
+                                &self.window.menu_screen.atlas,
+                            );
+                        }
 
-                    // RedrawRequested should be the next event, so we'll
-                    // continue to the next event.
-                    ControlFlow::Wait
+                        // we don't count this as an event for the purposes of
+                        // updating last_update (because it would cause an infinite
+                        // loop)
+                        //
+                        // Here is the only place we render, and only if the window
+                        // isn't occluded. The render call decides the control flow.
+                        Some(self.window.render(event_instant))
+                    }
+                    winit::event::Event::WindowEvent { window_id, event } => {
+                        if self.window.menu_screen.visible {
+                            self.window.on_window_event(
+                                event_instant,
+                                window_id,
+                                event,
+                            );
+                        } else {
+                            match event {
+                                // TODO:
+                                winit::event::WindowEvent::MouseInput {
+                                    device_id,
+                                    state,
+                                    button,
+                                    ..
+                                } => {
+                                    user_event_handler(
+                                        Event::Input {
+                                            input: InputEvent::MouseInput {
+                                                device_id,
+                                                state,
+                                                button,
+                                            },
+                                        },
+                                        &mut self.state.ephemeral.channel,
+                                        &mut self.window.menu_screen,
+                                        &mut self.state.ephemeral.background,
+                                    );
+                                }
+                                winit::event::WindowEvent::MouseWheel {
+                                    device_id,
+                                    delta,
+                                    phase,
+                                    ..
+                                } => {
+                                    user_event_handler(
+                                        Event::Input {
+                                            input: InputEvent::MouseWheel {
+                                                device_id,
+                                                delta,
+                                                phase,
+                                            },
+                                        },
+                                        &mut self.state.ephemeral.channel,
+                                        &mut self.window.menu_screen,
+                                        &mut self.state.ephemeral.background,
+                                    );
+                                }
+                                winit::event::WindowEvent::KeyboardInput {
+                                    device_id,
+                                    event,
+                                    is_synthetic,
+                                } => {
+                                    user_event_handler(
+                                        Event::Input {
+                                            input: InputEvent::KeyboardInput {
+                                                device_id,
+                                                event,
+                                                is_synthetic,
+                                            },
+                                        },
+                                        &mut self.state.ephemeral.channel,
+                                        &mut self.window.menu_screen,
+                                        &mut self.state.ephemeral.background,
+                                    );
+                                }
+                                // All other events are handled by the window state.
+                                event => self.window.on_window_event(
+                                    event_instant,
+                                    window_id,
+                                    event,
+                                ),
+                            }
+                        }
+
+                        // Wait for the next event.
+                        Some(ControlFlow::Wait)
+                    }
+                    // redraw when about to wait (was `MainEventsCleared`)
+                    winit::event::Event::AboutToWait => {
+                        // We only want to redraw if there are no events to process.
+                        // Otherwise, we'll redraw too often and it'll slow down the
+                        // main loop. This right here limits the speed of the entire
+                        // event loop. Otherwise the loop spins as fast as it can
+                        // and consumes 100% CPU. Ask me how I know :)
+                        //
+                        // TL;DR: This blocks the event loop until the next event.
+                        self.window.window.request_redraw();
+
+                        // RedrawRequested should be the next event, so we'll
+                        // continue to the next event.
+                        Some(ControlFlow::Wait)
+                    }
+                    _ => Some(ControlFlow::Wait),
+                };
+
+                match control_flow {
+                    Some(control_flow) => elwt.set_control_flow(control_flow),
+                    // `ControlFlow::Exit` is gone in winit 0.30.
+                    None => elwt.exit(),
                 }
-                _ => ControlFlow::Wait,
-            };
-        });
+            })
+            .unwrap();
+
+        // In winit 0.28 `EventLoop::run` never returned. In winit 0.30 it
+        // returns when the loop exits, so exit the process here to preserve
+        // the `-> !` signature and old behavior.
+        std::process::exit(0);
     }
 }

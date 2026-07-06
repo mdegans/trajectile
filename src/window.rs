@@ -8,10 +8,11 @@ use wgpu::util::DeviceExt;
 use winit::{
     dpi::{LogicalPosition, PhysicalPosition},
     event::{
-        DeviceId, ElementState, Ime, KeyboardInput, ModifiersState,
-        MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent,
+        DeviceId, ElementState, Ime, KeyEvent, Modifiers, MouseButton,
+        MouseScrollDelta, Touch, TouchPhase, WindowEvent,
     },
     event_loop::{ControlFlow, EventLoopProxy},
+    keyboard::PhysicalKey,
     window::{Theme, WindowId},
 };
 
@@ -51,7 +52,7 @@ impl Default for Uniform {
 ///
 /// This is adapted from wgpu docs.
 pub struct Window<T: 'static> {
-    surface: wgpu::Surface,
+    surface: wgpu::Surface<'static>,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) config: wgpu::SurfaceConfiguration,
@@ -106,7 +107,7 @@ pub struct Window<T: 'static> {
     // on the order of initialization. - mdegans
     //
     // [rust docs]: https://doc.rust-lang.org/reference/destructors.html
-    pub(crate) window: winit::window::Window,
+    pub(crate) window: std::sync::Arc<winit::window::Window>,
 }
 
 impl<T: 'static> Window<T> {
@@ -118,44 +119,40 @@ impl<T: 'static> Window<T> {
     where
         T: Send,
     {
+        let winit_window = std::sync::Arc::new(winit_window);
         let size = winit_window.inner_size();
 
         // The instance is a handle to our GPU
         // Backends::all => Vulkan + Metal + DX12 + Browser WebGPU
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
-            dx12_shader_compiler: Default::default(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
 
-        // # Safety
-        //
-        // The surface needs to live as long as the window that created it.
-        // Window owns the winit window so this should be safe.
-        let surface =
-            unsafe { instance.create_surface(&winit_window) }.unwrap();
+        // The surface needs to live as long as the window that created it,
+        // so we pass a clone of the `Arc` to the surface.
+        let surface = instance.create_surface(winit_window.clone()).unwrap();
 
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::default(),
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
+                ..Default::default()
             })
-            .await
-            .ok_or("error requesting adapter")?;
+            .await?;
 
         let (device, queue) = adapter
-            .request_device(
-                &wgpu::DeviceDescriptor {
-                    features: wgpu::Features::empty(),
-                    limits: if cfg!(target_arch = "wasm32") {
-                        wgpu::Limits::downlevel_webgl2_defaults()
-                    } else {
-                        wgpu::Limits::default()
-                    },
-                    label: None,
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: wgpu::Features::empty(),
+                required_limits: if cfg!(target_arch = "wasm32") {
+                    wgpu::Limits::downlevel_webgl2_defaults()
+                } else {
+                    wgpu::Limits::default()
                 },
-                None,
-            )
+                label: None,
+                ..Default::default()
+            })
             .await?;
 
         let surface_caps = surface.get_capabilities(&adapter);
@@ -174,6 +171,8 @@ impl<T: 'static> Window<T> {
             present_mode: surface_caps.present_modes[0],
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            desired_maximum_frame_latency: 2,
         };
 
         surface.configure(&device, &config);
@@ -319,14 +318,15 @@ impl<T: 'static> Window<T> {
     ) {
         self.last_window_event = instant;
         match event {
-            WindowEvent::ReceivedCharacter(c) => self.on_char(c),
             WindowEvent::Resized(size) => self.on_resize(size),
             // handle scale factor change
-            WindowEvent::ScaleFactorChanged {
-                scale_factor,
-                new_inner_size,
-            } => {
-                self.on_scale_factor_changed(scale_factor, *new_inner_size);
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // The new inner size is no longer part of this event. It is
+                // reported by the subsequent `Resized` event, but we also
+                // resize here with the current inner size to keep the old
+                // behavior.
+                let new_inner_size = self.window.inner_size();
+                self.on_scale_factor_changed(scale_factor, new_inner_size);
             }
             WindowEvent::Moved(position) => self.on_moved(position),
             WindowEvent::Destroyed => {
@@ -338,9 +338,9 @@ impl<T: 'static> Window<T> {
             WindowEvent::Focused(has_focus) => self.on_focus(has_focus),
             WindowEvent::KeyboardInput {
                 device_id,
-                input,
+                event,
                 is_synthetic,
-            } => self.on_keyboard_input(device_id, input, is_synthetic),
+            } => self.on_keyboard_input(device_id, event, is_synthetic),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.on_modifiers_changed(modifiers)
             }
@@ -371,7 +371,7 @@ impl<T: 'static> Window<T> {
                 self.menu_screen.on_mouse_input(device_id, state, button);
                 self.on_mouse_input(device_id, state, button);
             }
-            WindowEvent::TouchpadMagnify {
+            WindowEvent::PinchGesture {
                 device_id,
                 delta,
                 phase,
@@ -379,10 +379,10 @@ impl<T: 'static> Window<T> {
             } => self
                 .menu_screen
                 .on_touchpad_magnify(device_id, delta, phase),
-            WindowEvent::SmartMagnify { device_id } => {
+            WindowEvent::DoubleTapGesture { device_id } => {
                 self.on_smart_magify(device_id)
             }
-            WindowEvent::TouchpadRotate {
+            WindowEvent::RotationGesture {
                 device_id,
                 delta,
                 phase,
@@ -406,6 +406,9 @@ impl<T: 'static> Window<T> {
             WindowEvent::CloseRequested => {
                 self.proxy.send_event(crate::app::CrateEvent::Exit).ok();
             }
+            // New event variants in winit 0.30 (e.g. `ActivationTokenDone`,
+            // `PanGesture`, `RedrawRequested`) are not handled here.
+            _ => {}
         };
     }
 
@@ -491,10 +494,10 @@ impl<T: 'static> Window<T> {
     fn on_keyboard_input(
         &mut self,
         _device_id: DeviceId,
-        input: KeyboardInput,
+        event: KeyEvent,
         is_synthetic: bool,
     ) {
-        log::info!("Keyboard input: {:?}", input);
+        log::info!("Keyboard input: {:?}", event);
 
         // Ignore synthetic events unless the feature is enabled.
         #[cfg(not(feature = "enable_synthetic"))]
@@ -504,10 +507,20 @@ impl<T: 'static> Window<T> {
             }
         }
 
-        match input {
-            KeyboardInput {
+        // `ReceivedCharacter` is gone in winit 0.30. The equivalent is the
+        // `text` of the `KeyEvent`.
+        if event.state == ElementState::Pressed {
+            if let Some(text) = &event.text {
+                for c in text.chars() {
+                    self.on_char(c);
+                }
+            }
+        }
+
+        match event {
+            KeyEvent {
                 state: ElementState::Pressed,
-                virtual_keycode: Some(code),
+                physical_key: PhysicalKey::Code(code),
                 ..
             } => self.menu_screen.navigate(code),
             _ => {}
@@ -515,8 +528,8 @@ impl<T: 'static> Window<T> {
     }
 
     /// Called when modifier keys are pressed or released.
-    fn on_modifiers_changed(&mut self, modifiers: ModifiersState) {
-        log::info!("Modifiers changed: {:?}", modifiers);
+    fn on_modifiers_changed(&mut self, modifiers: Modifiers) {
+        log::info!("Modifiers changed: {:?}", modifiers.state());
     }
 
     /// Called on certain IME events. This is required to handle international
@@ -811,8 +824,10 @@ impl<T: 'static> Window<T> {
             .next()
             .unwrap();
 
-        let bind_group_layout_refs =
-            vec![&uniform_bind_group_layout, &diffuse_bind_group_layout];
+        let bind_group_layout_refs = vec![
+            Some(&uniform_bind_group_layout),
+            Some(&diffuse_bind_group_layout),
+        ];
 
         log::info!("Bind group layouts: {:#?}", bind_group_layout_refs);
 
@@ -822,7 +837,10 @@ impl<T: 'static> Window<T> {
                 // FIXME: Generate this from the materials. This code will break
                 // as soon as we add another material.
                 bind_group_layouts: bind_group_layout_refs.as_slice(),
-                push_constant_ranges: &[],
+                // `push_constant_ranges` was replaced by `immediate_size` in
+                // wgpu. The old code passed an empty slice, so the default of
+                // `0` is equivalent.
+                immediate_size: 0,
             });
 
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -830,17 +848,19 @@ impl<T: 'static> Window<T> {
             layout: Some(&render_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: "vs_main",
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
                 buffers: &[
                     // Tile mesh
-                    Vertex::vertex_buffer_layout(),
+                    Some(Vertex::vertex_buffer_layout()),
                     // Tile instance data
-                    Instance::vertex_buffer_layout(),
+                    Some(Instance::vertex_buffer_layout()),
                 ],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: "fs_main",
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,
                     blend: Some(wgpu::BlendState {
@@ -865,7 +885,8 @@ impl<T: 'static> Window<T> {
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: Default::default(),
+            multiview_mask: Default::default(),
+            cache: None,
         })
     }
 
@@ -875,10 +896,7 @@ impl<T: 'static> Window<T> {
     ///
     /// Most stuff here is temporary and will be refactored into a scene graph
     /// and material system.
-    pub(crate) fn render(
-        &mut self,
-        instant: Instant,
-    ) -> Result<ControlFlow, wgpu::SurfaceError> {
+    pub(crate) fn render(&mut self, instant: Instant) -> ControlFlow {
         if self.occluded {
             // This is a hack because while occlusion is detected propertly,
             // returning `ControlFlow::Wait` doesn't seem to yield the thread
@@ -900,7 +918,38 @@ impl<T: 'static> Window<T> {
         }
 
         // This gets the texture that we'll render to from the surface.
-        let output = self.surface.get_current_texture()?;
+        //
+        // `get_current_texture` no longer returns a `Result`. Instead each
+        // failure mode is a variant of `CurrentSurfaceTexture` and is handled
+        // here with the conventional semantics (reconfigure on lost/outdated,
+        // warn and skip the frame on timeout, etc.).
+        let output = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) => texture,
+            // The texture is still usable, but the surface should be
+            // reconfigured. The next `Resized` event usually takes care of
+            // that, so we just render this frame as-is.
+            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                log::warn!("Surface timeout. Skipping frame.");
+                return ControlFlow::Wait;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                // Skip the frame until the window is revealed again.
+                return ControlFlow::Wait;
+            }
+            wgpu::CurrentSurfaceTexture::Lost
+            | wgpu::CurrentSurfaceTexture::Outdated => {
+                // Reconfigure the surface and skip this frame.
+                log::warn!("Surface lost or outdated. Reconfiguring.");
+                self.surface.configure(&self.device, &self.config);
+                return ControlFlow::Wait;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                // This was a panic (`.unwrap()` on a `SurfaceError`) before
+                // the wgpu upgrade, so keep those semantics.
+                panic!("Validation error acquiring surface texture.");
+            }
+        };
 
         // This creates a view of the texture that'll allow us to render to the
         // texture. Logically this should be somewhere else, stored with a
@@ -939,11 +988,15 @@ impl<T: 'static> Window<T> {
                                     b: 0.0,
                                     a: 0.0,
                                 }),
-                                store: true,
+                                store: wgpu::StoreOp::Store,
                             },
+                            depth_slice: None,
                         },
                     )],
                     depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
                 });
 
             render_pass.set_pipeline(&self.render_pipeline);
@@ -1029,7 +1082,9 @@ impl<T: 'static> Window<T> {
         // This needs to be called after submit above. I am not really sure why.
         // the docs don't say. I think it's because the GPU is still using the
         // texture until submit is called, so we can't present it until then.
-        output.present();
+        // In wgpu 30, presentation moved from `SurfaceTexture::present` to
+        // `Queue::present`.
+        self.queue.present(output);
 
         self.frame_num += 1;
         self.last_frame_instant = instant;
@@ -1065,6 +1120,6 @@ impl<T: 'static> Window<T> {
         // where it is and it's not here. That's not the Macbook issue, but it's
         // the reason why assignment to `control_flow` will have to change in
         // the call to `event_loop.run` way way above.
-        Ok(ControlFlow::Wait)
+        ControlFlow::Wait
     }
 }
