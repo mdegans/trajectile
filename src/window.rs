@@ -136,11 +136,9 @@ impl<T: 'static> Window<T> {
                 })
                 .expect("Couldn't append canvas to document body.");
 
-            // Winit prevents sizing with CSS, so we have to set the size
-            // manually when on web.
-            use winit::dpi::PhysicalSize;
-            let _ =
-                winit_window.request_inner_size(PhysicalSize::new(450, 400));
+            // The canvas size is driven by CSS (100vw/100vh in index.html);
+            // winit observes it and delivers `Resized` events, so browser
+            // window resizes reconfigure the surface automatically.
         }
 
         let size = winit_window.inner_size();
