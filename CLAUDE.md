@@ -16,6 +16,8 @@ cargo test                        # run all tests (unit tests live in-module)
 cargo test test_menu              # run a single test by name
 cargo run --example menu          # main demo: menu + animated background
 cargo run --example background_write
+cargo run --example photos        # image tiles from assets/examples/photos
+                                  # (use --release; debug image decode is slow)
 cargo check                       # currently compiles with warnings, zero errors
 ```
 
@@ -30,6 +32,14 @@ Features: `default = ["command", "save_load"]`. `save_load` pulls in
 serde + toml for menu (de)serialization (`Menu::to_toml`/`from_toml`).
 Per the TODO in Cargo.toml, wasm can't use `command` and probably not
 `save_load`; defaults for wasm are unresolved.
+
+## Git
+
+Commit at logical, atomic intervals as you work — standing permission, no
+need to ask first. Within reason: group related changes into one commit,
+write real commit messages, and never commit a broken tree. If work is
+already tangled together in the working tree, prefer honest slightly-larger
+commits over hunk surgery that fakes a history that never existed.
 
 ## Module style migration (in progress)
 
@@ -69,8 +79,13 @@ API is `app::*` plus the re-exported `Menu`):
   refresh rate (known FIXME at `menu.rs:815`).
 
 - **`model/`** — GPU resources: `mesh`, `vertex`, `texture` (plus
-  `texture/atlas.rs`: `Atlas<T>` allocates `SubTexture`s out of one big
-  texture — tile images and the background all live in an atlas), and
+  `texture/atlas.rs`: `Atlas<T>` leases layers of a 256x256x256 array texture
+  out as `SubTexture`s — tile images and the background all live there; layer
+  0 is the background, the last layer is reserved blank for imageless tiles.
+  Writes go straight through the `wgpu::Queue`, so `put_image` is synchronous,
+  and `SubTexture`s release their layer on drop. 256 layers is the WebGL2
+  guaranteed minimum; a TODO in atlas.rs covers deriving capacity from device
+  limits), and
   `material` (the `Material` trait, `TileMaterial`, and the only shader,
   `model/material/tile_material.wgsl`). Background and tiles render in a
   single pass; the shader is instance-based and also does the cursor shadow
