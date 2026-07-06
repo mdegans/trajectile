@@ -20,10 +20,11 @@ cargo check                       # currently compiles with warnings, zero error
 ```
 
 Wasm: build with `wasm-pack build --target web` (output goes to `pkg/`), then
-serve the repo root and open `index.html`, which imports `./pkg/trajectile.js`.
-Known broken: the `cfg(target_arch = "wasm32")` block in `App::from_winit`
-still uses winit 0.28 APIs (`set_inner_size`, infallible `canvas()`) and needs
-updating before wasm builds work again.
+serve the repo root (`python3 -m http.server`) and open `index.html`, which
+calls the lib's exported `run()` entrypoint. Wasm particulars: use
+`crate::time::Instant` (never `std::time` — it panics on wasm), no threads
+(the tile-image loader is native-only, so tiles are solid colors on web),
+and the canvas is sized by CSS with winit delivering `Resized` events.
 
 Features: `default = ["command", "save_load"]`. `save_load` pulls in
 serde + toml for menu (de)serialization (`Menu::to_toml`/`from_toml`).
