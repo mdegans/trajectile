@@ -4,7 +4,7 @@ use wasm_bindgen::prelude::*;
 use trajectile::app::{App, Event, InputEvent};
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen(start))]
-pub async fn run() -> ! {
+pub async fn run() {
     // Create the app.
     let app = App::<()>::new().await.unwrap();
 
@@ -37,8 +37,8 @@ pub async fn run() -> ! {
                 match (event.physical_key, event.state) {
                     (
                         winit::keyboard::PhysicalKey::Code(
-                                winit::keyboard::KeyCode::Escape,
-                            ),
+                            winit::keyboard::KeyCode::Escape,
+                        ),
                         winit::event::ElementState::Pressed,
                     ) => {
                         // The menu can be manipulated through the `menu`
@@ -58,7 +58,7 @@ pub async fn run() -> ! {
     .await
 }
 
-fn main() -> ! {
+fn main() {
     // run the app in this thread
     futures::executor::block_on(run());
 }

@@ -1,4 +1,6 @@
-use std::{borrow::Cow, time::Instant};
+use std::borrow::Cow;
+
+use crate::time::Instant;
 
 use winit::{
     dpi::PhysicalPosition,
@@ -422,8 +424,9 @@ impl<T> App<T> {
         Self::from_loop_and_window(event_loop, window_state)
     }
 
-    /// Create a new [`App`] from a [`winit::window::Window`]. This is the only
-    /// entrypoint that works on web.
+    /// Create a new [`App`] from a [`winit::window::Window`]. On web the
+    /// canvas is appended to the DOM by [`Window::new`], so any entrypoint
+    /// works there.
     pub async fn from_winit(
         winit_window: winit::window::Window,
     ) -> Result<Self, Box<dyn std::error::Error>>
@@ -432,25 +435,6 @@ impl<T> App<T> {
     {
         let event_loop =
             EventLoop::<CrateEvent<T>>::with_user_event().build()?;
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            // Winit prevents sizing with CSS, so we have to set
-            // the size manually when on web.
-            use winit::dpi::PhysicalSize;
-            winit_window.set_inner_size(PhysicalSize::new(450, 400));
-
-            use winit::platform::web::WindowExtWebSys;
-            web_sys::window()
-                .and_then(|win| win.document())
-                .and_then(|doc| {
-                    let dst = doc.get_element_by_id("wasm-example")?;
-                    let canvas = web_sys::Element::from(winit_window.canvas());
-                    dst.append_child(&canvas).ok()?;
-                    Some(())
-                })
-                .expect("Couldn't append canvas to document body.");
-        }
 
         let window = Window::new(
             Menu::default(),
@@ -500,7 +484,9 @@ impl<T> App<T> {
         cfg_if::cfg_if! {
             if #[cfg(target_arch = "wasm32")] {
                 std::panic::set_hook(Box::new(console_error_panic_hook::hook));
-                console_log::init_with_level(log::Level::Warn).expect("Couldn't initialize logger");
+                // `ok()` because the logger may already be initialized (e.g.
+                // by the wasm `run` entrypoint in lib.rs).
+                console_log::init_with_level(log::Level::Warn).ok();
             } else {
                 env_logger::init();
             }
@@ -549,8 +535,7 @@ impl<T> App<T> {
                     }
                     winit::event::Event::WindowEvent {
                         window_id,
-                        event:
-                            winit::event::WindowEvent::RedrawRequested,
+                        event: winit::event::WindowEvent::RedrawRequested,
                     } => {
                         let _ = window_id;
                         // Call the user event handler with a redraw event.

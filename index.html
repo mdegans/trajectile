@@ -15,9 +15,10 @@
 
 <body id="wasm-trajectile">
   <script type="module">
-      import init from "./pkg/trajectile.js";
+      import init, { run } from "./pkg/trajectile.js";
       init().then(() => {
           console.log("WASM Loaded");
+          run();
       });
   </script>
 </body>

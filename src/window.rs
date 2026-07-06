@@ -1,7 +1,6 @@
-use std::{
-    collections::{hash_map, HashMap},
-    time::{Duration, Instant},
-};
+use std::collections::{hash_map, HashMap};
+
+use crate::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -67,7 +66,7 @@ pub struct Window<T: 'static> {
     /// The frame number.
     frame_num: u64,
     /// The last cursor position (physical), and the current cursor position.
-    old_cursor_pos: (std::time::Instant, winit::dpi::PhysicalPosition<f64>),
+    old_cursor_pos: (Instant, winit::dpi::PhysicalPosition<f64>),
     /// If the window is occluded.
     occluded: bool,
     /// If the mouse is over the window.
@@ -120,6 +119,30 @@ impl<T: 'static> Window<T> {
         T: Send,
     {
         let winit_window = std::sync::Arc::new(winit_window);
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Append the winit canvas to the element matching `index.html`.
+            // This must happen before sizing: a detached canvas has no
+            // layout, so a size request would be lost.
+            use winit::platform::web::WindowExtWebSys;
+            web_sys::window()
+                .and_then(|win| win.document())
+                .and_then(|doc| {
+                    let dst = doc.get_element_by_id("wasm-trajectile")?;
+                    let canvas = web_sys::Element::from(winit_window.canvas()?);
+                    dst.append_child(&canvas).ok()?;
+                    Some(())
+                })
+                .expect("Couldn't append canvas to document body.");
+
+            // Winit prevents sizing with CSS, so we have to set the size
+            // manually when on web.
+            use winit::dpi::PhysicalSize;
+            let _ =
+                winit_window.request_inner_size(PhysicalSize::new(450, 400));
+        }
+
         let size = winit_window.inner_size();
 
         // The instance is a handle to our GPU
@@ -166,8 +189,11 @@ impl<T: 'static> Window<T> {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
-            width: size.width,
-            height: size.height,
+            // On web the canvas may not have been laid out yet, reporting a
+            // 0x0 size, and configuring a 0x0 surface is a validation error.
+            // The `Resized` event that follows layout sets the real size.
+            width: size.width.max(1),
+            height: size.height.max(1),
             present_mode: surface_caps.present_modes[0],
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
@@ -225,7 +251,11 @@ impl<T: 'static> Window<T> {
             surface,
             config,
             frame_num: 0,
-            last_frame_instant: Instant::now() - Duration::from_secs(1),
+            // `checked_sub` because on web the clock starts near zero, and
+            // subtracting past its origin panics.
+            last_frame_instant: Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
             old_cursor_pos: (
                 Instant::now(),
                 winit::dpi::PhysicalPosition::new(0.0, 0.0),

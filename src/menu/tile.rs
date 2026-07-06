@@ -12,7 +12,10 @@ use crate::{
     object::state,
 };
 
-use super::{Menu, PathBuf};
+use super::Menu;
+// `PathBuf` is only used by the native-only `Command` tile variant.
+#[cfg(not(target_arch = "wasm32"))]
+use super::PathBuf;
 
 const EXIT_256_PNG: &[u8] = include_bytes!("../../assets/exit_256.png");
 

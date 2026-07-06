@@ -1,4 +1,4 @@
-use std::time::Instant;
+use crate::time::Instant;
 
 use winit::event::{DeviceId, Touch};
 

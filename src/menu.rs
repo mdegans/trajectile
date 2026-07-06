@@ -334,37 +334,51 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
         // loop.
         let (load_queue, from_main_thread) =
             std::sync::mpsc::channel::<Option<(u16, Uri)>>();
-        let to_event_loop = proxy.clone();
-        let load_thread = std::thread::spawn(move || {
-            // Sending `None`` into `load_queue` signals the thread to exit.
-            while let Ok(Some((tile_index, uri))) = from_main_thread.recv() {
-                log::info!("Loading: {:?}", uri.0);
-                // TODO: proper image loading. This is not a permanant
-                // substitute for proper uri parsing.
-                // FIXME: The path should be relative to the config toml file.
-                if uri.0.to_lowercase().starts_with("file://") {
-                    let filename = uri.0.trim_start_matches("file://");
-                    let path_buf = PathBuf::from(filename);
-                    let image = match image::open(path_buf) {
-                        Ok(image) => image,
-                        Err(e) => {
-                            log::error!("Error loading image: {:?}", e);
-                            continue;
-                        }
-                    };
 
-                    to_event_loop
-                        .send_event(crate::app::CrateEvent::ImageLoaded {
-                            index: tile_index,
-                            image,
-                            label: uri.0.into(),
-                        })
-                        .ok();
-                } else {
-                    log::warn!("Unsupported URI: {:?}", uri.0)
+        // There are no threads on wasm (`std::thread::spawn` panics), and no
+        // filesystem to load `file://` URIs from either. Dropping the
+        // receiver makes sends fail, which is logged in `update`.
+        #[cfg(target_arch = "wasm32")]
+        let load_thread = {
+            drop(from_main_thread);
+            None
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let load_thread = Some({
+            let to_event_loop = proxy.clone();
+            std::thread::spawn(move || {
+                // Sending `None`` into `load_queue` signals the thread to exit.
+                while let Ok(Some((tile_index, uri))) = from_main_thread.recv()
+                {
+                    log::info!("Loading: {:?}", uri.0);
+                    // TODO: proper image loading. This is not a permanant
+                    // substitute for proper uri parsing.
+                    // FIXME: The path should be relative to the config toml file.
+                    if uri.0.to_lowercase().starts_with("file://") {
+                        let filename = uri.0.trim_start_matches("file://");
+                        let path_buf = PathBuf::from(filename);
+                        let image = match image::open(path_buf) {
+                            Ok(image) => image,
+                            Err(e) => {
+                                log::error!("Error loading image: {:?}", e);
+                                continue;
+                            }
+                        };
+
+                        to_event_loop
+                            .send_event(crate::app::CrateEvent::ImageLoaded {
+                                index: tile_index,
+                                image,
+                                label: uri.0.into(),
+                            })
+                            .ok();
+                    } else {
+                        log::warn!("Unsupported URI: {:?}", uri.0)
+                    }
                 }
-            }
-            log::debug!("Load thread end.")
+                log::debug!("Load thread end.")
+            })
         });
 
         MenuScreen {
@@ -377,7 +391,7 @@ impl<T: 'static + Send> MenuScreen<state::Inexistent, T> {
             selected_tile: 0,
             proxy,
             load_queue,
-            load_thread: Some(load_thread),
+            load_thread,
             subtexture_id_to_subtexture: std::array::from_fn(|_| None),
             subtexture_id_to_tile: std::array::from_fn(|_| None),
             highlight: [0.0; 256],
@@ -1000,10 +1014,15 @@ impl<T> MenuScreen<state::Render, T> {
                         );
                     }
                 } else {
-                    // Submit the uri to the load queue.
-                    self.load_queue
+                    // Submit the uri to the load queue. On wasm there is no
+                    // load thread, so this fails and the tile keeps its
+                    // solid color.
+                    if let Err(e) = self
+                        .load_queue
                         .send(Some((tile_index, Uri(uri.clone()))))
-                        .unwrap();
+                    {
+                        log::warn!("Image loading unavailable: {e}");
+                    }
                 }
             }
 

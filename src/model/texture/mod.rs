@@ -16,7 +16,9 @@ pub struct Texture {
     pub view: wgpu::TextureView,
 }
 
-// `wgpu` source` does this, and it's a good idea.
+// `wgpu` source` does this, and it's a good idea. On wasm the web backend is
+// single-threaded and wgpu types are not Send/Sync there.
+#[cfg(not(target_arch = "wasm32"))]
 static_assertions::assert_impl_all!(Texture: Send, Sync);
 
 impl Texture {
