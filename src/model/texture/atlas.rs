@@ -2,75 +2,54 @@ use std::sync::atomic::AtomicU32;
 
 use image::DynamicImage;
 use wgpu::TexelCopyBufferLayout;
-use winit::event_loop::EventLoopClosed;
 
-use crate::{
-    app,
-    geometry::{BBox, Point},
-    object::state,
-};
+use crate::app;
 
 use super::Texture;
 
-/// Subdivisions of the [`Atlas::texture`] in both the x and y directions.
-const TEX_SUBDIVS: u8 = 16;
-const SUBDIV_WIDTH_PIXELS: u32 = TEX_SUBDIVS as u32 * TEX_SUBDIVS as u32;
+/// Width and height in pixels of one [`Atlas`] layer (one tile image).
+pub(crate) const LAYER_WIDTH_PIXELS: u32 = 256;
+
+/// Number of layers in the [`Atlas`] texture. 256 is the WebGL2 guaranteed
+/// minimum for `max_texture_array_layers`, so this is safe everywhere.
+///
+/// TODO(mdegans): derive capacity from
+/// `device.limits().max_texture_array_layers` if this ever needs to grow (and
+/// check `max_texture_dimension_2d` if [`LAYER_WIDTH_PIXELS`] grows).
+const LAYER_COUNT: usize = 256;
+
+/// A reserved, never-allocated layer. wgpu zero-initializes textures, so this
+/// layer is permanently transparent black. Tiles without an image sample it
+/// and end up with just their solid instance color.
+pub(crate) const BLANK_LAYER: u8 = (LAYER_COUNT - 1) as u8;
 
 /// The number of [`Atlas`]es that have been created. This is used to generate
 /// unique [`Atlas`] ids.
 static ATLAS_COUNT: AtomicU32 = AtomicU32::new(0);
 
-/// A `SubTexture` is *like a* 2d slice of an [`Atlas`]. It represents unique
-/// ownership of some UV coordinates in the [`Atlas`]'s texture. It allows
-/// writing to that chunk through a built-in channel. This can happen from any
-/// thread, but the `SubTexture` must be sent back to the [`Atlas`] before it is
-/// dropped. If it is not sent back to the [`Atlas`] before it is dropped, **the
-/// program will panic**.
-///
-/// To send the `SubTexture` back to the [`Atlas`], call [`SubTexture::release`]
-/// which will consume the `SubTexture` and send it back to the [`Atlas`].
-///
-// NOTE: This is because if sent itself back automatically the consequences of
-// not handing the resulting [`SubTextureReleased`] event would be an infinite loop
-// of [`SubTextureReleased`] events, which would cause the program to hang or spin.
-// This is a good thing, because it means that if there is a panic, you know
-// exactly where the bug is and a descriptive error message is printed giving
-// the subtexture label and id. You are forced to handle the lifetime of the
-// `SubTexture` and if you don't, the program will panic, but it is not very
-// hard to handle the lifetime of the `SubTexture`.
-/// # Panics
-///
-/// * If the [`SubTexture`] is dropped without being freed.
-/// * If when the [`Atlas`] is dropped, any subtexture has not been freed.
+/// A `SubTexture` is a lease on one layer of an [`Atlas`]'s array texture.
+/// Dropping it sends a [`SubTextureReleased`] event back to the [`Atlas`]
+/// through the event loop, returning the layer for reuse. If the event loop
+/// has already closed (app exit), the release is logged and skipped — the
+/// whole [`Atlas`] is going away anyway.
 ///
 /// # Class Invariants:
 ///
-/// * It is guaranteed that the `SubTexture`  and UV coordinates are always
-///   valid, unique, and non-overlapping with other `SubTexture`s.
+/// * A layer is leased to at most one live `SubTexture`. Only the [`Atlas`]
+///   creates them, `SubTexture` is neither [`Clone`] nor [`Copy`], and the
+///   layer is not reallocated until the lease is returned via `Drop` or
+///   [`Atlas::free`].
 ///
-/// * It is guaranteed that the [`Atlas`] texture always outlives the
-///   `SubTexture` because if the [`Atlas`] is dropped without all `SubTexture`s
-///   being returned to the Atlas, the program will panic. As long as the
-///   [`SubTextureReleased`] event is handled, this will not happen.
-///
-/// * The `SubTexture`]is unique and non-overlapping because only the [`Atlas`]
-///   creates them and it ensures that no `SubTexture`s overlap. `SubTexture`
-///   does not implement [`Clone`] or [`Copy`] and is immutable, so it is
-///   impossible to create a duplicate of a `SubTexture` or modify it to overlap
-///   with another `SubTexture`.
-///
-/// [`SubTextureReleased`]: crate::app::Event::SubTextureReleased
-/// [`SubTextureReady`]: crate::app::Event::SubTextureReady
-/// [`EventLoop`]: winit::event_loop::EventLoop
+/// [`SubTextureReleased`]: crate::app::CrateEvent::SubTextureReleased
 // !!! Attn! SubTexture must never implement Copy or Clone !!!
 #[derive(Debug)]
 pub struct SubTexture<T: 'static> {
     pub(crate) proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
     pub(crate) id: SubTextureID,
     pub(crate) label: Option<std::borrow::Cow<'static, str>>,
-    /// If this is true when dropped, it means the SubTexture was not freed.
-    /// Only the [`Atlas`] can set this to true, so it is impossible for the
-    /// SubTexture to be dropped without being freed.
+    /// True while this handle owns the layer lease. [`Atlas::free`] disarms
+    /// the handle before dropping it so the release event is sent exactly
+    /// once.
     pub(crate) armed: bool,
 }
 
@@ -80,138 +59,61 @@ impl<T> SubTexture<T> {
         self.id
     }
 
-    /// Get a unique index for this subtexture between 0 and 255.
+    /// The layer of the [`Atlas`] texture this [`SubTexture`] leases, also
+    /// used as a unique index between 0 and 255.
     pub fn index(&self) -> u8 {
         self.id.index()
-    }
-
-    /// Replace the contents of the [`SubTexture`] with the given image. This
-    /// returns immediately with the [`SubTextureID`] of the [`SubTexture`]. The
-    /// types of the [`DynamicImage`] and the [`SubTexture`] must match. The
-    /// image dimensions must also be a multiple of 256 in both the x and y
-    /// directions. The maximum image size is 4096x4096 pixels, which is one
-    /// [`Atlas::texture`].
-    ///
-    /// This consumes self because it is a logical write operation and the
-    /// [`Atlas`] must own the [`SubTexture`] to write to it. When the image is
-    /// copied, a [`SubTextureReady`] event will be sent to the [`EventLoop`]
-    /// with a matching [`SubTextureID`]. This is how you get your
-    /// [`SubTexture`] back.
-    ///
-    /// [`EventLoop`]: winit::event_loop::EventLoop
-    /// [`SubTextureReady`]: crate::app::AppEvent::SubTextureReady
-    pub fn replace(
-        self,
-        image: image::DynamicImage,
-    ) -> Result<SubTextureID, EventLoopClosed<T>> {
-        let id = self.id;
-        self.proxy
-            .clone()
-            .send_event(app::CrateEvent::SubTextureWrite {
-                sub_texture: self,
-                image,
-            })
-            .ok();
-
-        Ok(id)
-    }
-
-    /// Get the UV coordinates of the [`SubTexture`] within the [`Atlas::texture`].
-    ///
-    /// The min coordinate is also the offset into the [`Atlas::texture`].
-    pub fn uv(&self) -> BBox<state::Good, f32, 2> {
-        self.id.uv()
-    }
-
-    /// The width of the [`SubTexture`] in pixels.
-    pub fn width(&self) -> u32 {
-        (self.id.coords.max[0] - self.id.coords.min[0]) as u32
-            * SUBDIV_WIDTH_PIXELS
-    }
-
-    /// The height of the [`SubTexture`] in pixels.
-    pub fn height(&self) -> u32 {
-        (self.id.coords.max[1] - self.id.coords.min[1]) as u32
-            * SUBDIV_WIDTH_PIXELS
-    }
-
-    /// The [`Extent3d`] of the [`SubTexture`] in pixels.
-    ///
-    /// [`Extent3d`]: wgpu::Extent3d
-    pub fn extent_3d(&self) -> wgpu::Extent3d {
-        wgpu::Extent3d {
-            width: self.width(),
-            height: self.height(),
-            depth_or_array_layers: 1,
-        }
-    }
-
-    /// The origin of the [`SubTexture`] in pixels.
-    pub fn origin(&self) -> wgpu::Origin3d {
-        wgpu::Origin3d {
-            x: self.id.coords.min[0] as u32 * SUBDIV_WIDTH_PIXELS,
-            y: self.id.coords.min[1] as u32 * SUBDIV_WIDTH_PIXELS,
-            z: 0,
-        }
-    }
-
-    /// Send the [`SubTexture`] back into the [`EventLoop`] in a
-    /// [`SubTextureReleased`] event to be reused or returned to the [`Atlas`].
-    /// If the event loop is closed this will return an error.
-    ///
-    /// [`EventLoop`]: winit::event_loop::EventLoop
-    /// [`SubTextureReleased`]: crate::app::Event::SubTextureReleased
-    pub(crate) fn release(
-        self,
-    ) -> Result<(), EventLoopClosed<app::CrateEvent<T>>> {
-        self.proxy
-            .clone()
-            .send_event(app::CrateEvent::SubTextureReleased {
-                sub_texture: self,
-            })
     }
 }
 
 impl<T> Drop for SubTexture<T> {
-    /// A [`SubTexture`] will panic when dropped to uphold the class invariants.
+    /// Send the lease back to the [`Atlas`] as a [`SubTextureReleased`]
+    /// event. The event carries a re-armed handle; if the event itself is
+    /// dropped unprocessed (event loop closing), that handle's send fails and
+    /// the chain ends there.
     ///
-    /// [`EventLoop`]: winit::event_loop::EventLoop
+    /// [`SubTextureReleased`]: crate::app::CrateEvent::SubTextureReleased
     fn drop(&mut self) {
-        if self.armed {
-            let message = format!(
-                "SubTexture `{}` at coordinates: {:?} dropped without being freed. Calling `subtexture.free()` is required before the end of the scope where this panic occurred.",
-                self.label.as_ref().map(|s| s.as_ref()).unwrap_or(" No Label"),
-                self.id.coords,
-            );
-            panic!("{}", message.as_str());
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+
+        let sub_texture = SubTexture {
+            proxy: self.proxy.clone(),
+            id: self.id,
+            label: self.label.take(),
+            armed: true,
+        };
+
+        if let Err(winit::event_loop::EventLoopClosed(event)) = self
+            .proxy
+            .send_event(app::CrateEvent::SubTextureReleased { sub_texture })
+        {
+            // The event loop is gone, so the Atlas is going down with it.
+            // Disarm the copy inside the returned event so its drop is inert.
+            if let app::CrateEvent::SubTextureReleased { mut sub_texture } =
+                event
+            {
+                sub_texture.armed = false;
+                log::debug!(
+                    "SubTexture {} released after event loop closed.",
+                    sub_texture.id.index()
+                );
+            }
         }
     }
 }
 
-/// An opaque identifier for a [`SubTexture`]. This is used to identify a chunk
-/// of an [`Atlas::texture`] in a specific [`Atlas`]. It also describes the UV
-/// offsets of the [`SubTexture`] within the [`Atlas::texture`].
-///
-/// # Class Invariants:
-/// * `min < max`
-/// * `max > 0`
-/// * `min < TEX_SUBDIVS`
-/// * `max <= TEX_SUBDIVS`
-///
-/// [`BBox`]: crate::geometry::BBox
-/// [`Good`]: crate::object::state::Good
-/// [`State`]: crate::object::state::State
-/// [`from_bbox`]: crate::model::texture::atlas::SubTextureID::from_bbox
+/// An opaque identifier for a [`SubTexture`]: an [`Atlas`] id and a layer of
+/// its array texture.
 #[derive(PartialEq, PartialOrd, Hash, Debug, Clone, Copy, Eq)]
-#[repr(C)]
 pub struct SubTextureID {
     /// Identifier for the [`Atlas`] that created the [`SubTexture`].
     atlas_id: u32,
-    /// The bounding box of the [`SubTexture`] within the [`Atlas::texture`].
-    coords: BBox<state::Good, u8, 2>,
+    /// The layer of the [`Atlas`] texture.
+    layer: u8,
 }
-static_assertions::const_assert!(std::mem::size_of::<SubTextureID>() == 8);
-static_assertions::const_assert!(std::mem::align_of::<SubTextureID>() == 4);
 
 impl SubTextureID {
     /// The id of the [`Atlas`] that created the [`SubTexture`]. This can be
@@ -221,52 +123,10 @@ impl SubTextureID {
         self.atlas_id
     }
 
+    /// The layer of the [`Atlas`] texture, also used as a unique index
+    /// between 0 and 255.
     pub fn index(&self) -> u8 {
-        self.coords.min[0] as u8 + self.coords.min[1] * TEX_SUBDIVS as u8
-    }
-
-    fn from_bbox(
-        atlas_id: u32,
-        bbox: BBox<state::Good, u8, 2>,
-    ) -> Result<Self, &'static str> {
-        for (min, max) in bbox.min.iter().zip(bbox.max.iter()) {
-            // Any of these triggering means some invariants to BBox in the Good
-            // state have been violated. min < max is a BBox invariant, and min
-            // < TEX_SUBDIVS and max <= TEX_SUBDIVS are invariants of the
-            // SubTextureId. max > 0 because BBox's invariant is min < max, and
-            // min is u8 so if min is 0 then max must be at least 1. This
-            // guarantees that the bounding box is non-empty. It is safe to use
-            // the min and max values as indices into the atlas texture.
-            debug_assert!(min < max);
-            debug_assert!(max != &0);
-            if min >= &TEX_SUBDIVS {
-                return Err("min must be less than TEX_SUBDIVS");
-            }
-            if max > &TEX_SUBDIVS {
-                return Err("max must be less than or equal to TEX_SUBDIVS");
-            }
-        }
-
-        Ok(Self {
-            atlas_id,
-            coords: bbox,
-        })
-    }
-
-    /// Get the UV coordinates used by the [`SubTexture`].
-    pub(crate) fn uv(&self) -> BBox<state::Good, f32, 2> {
-        let min = Point::try_from([
-            self.coords.min[0] as f32 / TEX_SUBDIVS as f32,
-            self.coords.min[1] as f32 / TEX_SUBDIVS as f32,
-        ])
-        .unwrap();
-        let max = Point::try_from([
-            self.coords.max[0] as f32 / TEX_SUBDIVS as f32,
-            self.coords.max[1] as f32 / TEX_SUBDIVS as f32,
-        ])
-        .unwrap();
-
-        BBox::from_min_max(min, max).unwrap()
+        self.layer
     }
 }
 
@@ -285,119 +145,58 @@ pub(crate) enum Slot {
     },
 }
 
-/// An [`Atlas`] is a large texture that leases chunks of itself out as
-/// [`SubTexture`]s. [`SubTexture`]s are non-overlapping chunks of the
-/// [`Atlas::texture`] that can be written to from any thread.
+/// An [`Atlas`] is a 256x256x256 array texture that leases layers of itself
+/// out as [`SubTexture`]s. Writes go directly through the [`wgpu::Queue`]
+/// (which is thread-safe), so `put_image` is synchronous: the returned
+/// [`SubTexture`] is immediately renderable.
 ///
-/// **NOTE: Atlas must handle events using [`handle_event`] or the program will
-/// panic.** If there is more than one [`Atlas`], the [`Atlas`] must be
-/// identified by the [`SubTexture::atlas_id`]. Sending a [`SubTexture`] to the
-/// wrong [`Atlas`] will result in a panic.
-///
-/// # Panics
-///
-/// * If the [`Atlas`] is dropped without all [`SubTexture`]s being freed. This
-///   guarantees that no subtextures are left orphaned and that all leased
-///   resources are returned to the [`Atlas`].
-///
-/// # Class Invariants:
-///
-/// * All [`SubTexture`]s are unique and non-overlapping, regardless of which
-///   [`Atlas`] they belong to.
-///
-/// * SubTextures will always outlive the [`Atlas`] because if the [`Atlas`] is
-///   dropped without all [`SubTexture`]s being freed, the program will panic.
-///
-/// * Resources cannot leak except in cases where a SubTexture panics in another
-///   thread, however this will lead to the [`Atlas`] panicing when dropped.
-///   The missing resource will be identified by the [`SubTexture`]'s label and
-///   id in the panic message.
-///
-/// # Safety:
-///
-/// The [`Atlas`]n can never result in memory unsafety because it does not
-/// actually allocate anything. It passes around unique UV coordinates within
-/// the texture and a channel to write to that space, not actual memory
-/// addresses.
-///
-/// The [`Atlas`] can leak resources if [`SubTexture`]s are not freed, however
-/// in the cases where this can happen, a panic is guaranteed so no resources
-/// will be leaked silently.
-///
-/// [`handle_event`]: crate::model::texture::atlas::Atlas::handle_event
+/// Because each image is its own layer, linear filtering and (future)
+/// mipmapping can never bleed between images, unlike a conventional packed
+/// atlas.
 #[derive(Debug)]
 pub struct Atlas<T: 'static> {
-    /// 4096x4096 [`Texture`]. This is enough for 16x16 256x256 pixel tiles.
-    /// This is public for convenience, but it should not be modified directly
-    /// unless you understand the consequences.
+    /// 256x256 [`Texture`] with 256 array layers. This is public for
+    /// convenience, but it should not be modified directly unless you
+    /// understand the consequences.
     pub texture: crate::model::Texture,
-    /// This is a grid of slots that are either free or used by a [`SubTexture`].
-    grid_states: [[Slot; TEX_SUBDIVS as usize]; TEX_SUBDIVS as usize],
-    /// The event loop proxy used to send events to the main loop.
+    /// Lease state of each layer. The last layer is reserved: see
+    /// [`BLANK_LAYER`].
+    layers: [Slot; LAYER_COUNT],
+    /// The event loop proxy handed to leased [`SubTexture`]s so their drops
+    /// can send [`SubTextureReleased`] events.
+    ///
+    /// [`SubTextureReleased`]: crate::app::CrateEvent::SubTextureReleased
     proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
-    /// The kind of image used to create the [`Atlas`].
-    color_type: image::ColorType,
+    /// The queue used to write images to the texture. [`wgpu::Queue`] is
+    /// internally reference-counted and thread-safe.
+    queue: wgpu::Queue,
     /// Atlas id. This is used to identify the [`Atlas`] when handling events.
     /// This is for multiple-atlas support, but it's not used yet.
     pub(crate) id: u32,
 }
 
-// impl<T> !Sync for Atlas<T> {}
-//
-// NOTE: `winit::event_loop::EventLoopProxy` became `Sync` in winit 0.30, so
-// `Atlas` is now `Sync` and the old `assert_not_impl_any!(Atlas<()>: Sync)`
-// assertion no longer holds. Mutation still requires `&mut self`, so the
-// data-race reasoning in `put_image` is unaffected.
-
 #[derive(Debug, thiserror::Error)]
-/// There is no room to copy the image into the [`Atlas`]. The [`Atlas`] may
-/// still have room for smaller images.
-pub enum AllocationError<T> {
-    #[error("There is no room to copy the image into the Atlas.")]
+/// There are no free layers left in the [`Atlas`].
+pub enum AllocationError {
+    #[error("There are no free layers left in the Atlas.")]
     CantFit,
-    #[error("Event loop has closed.")]
-    EventLoopClosed(#[from] EventLoopClosed<T>),
 }
 
 impl<T> Atlas<T> {
-    /// Create a new [`Atlas`] with a blank 4096x4096 Rgba 8 bit image.
+    /// Create a new [`Atlas`]. All layers start zero-initialized
+    /// (transparent black).
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
     ) -> Self {
-        Self::from_image(
-            device,
-            queue,
-            proxy,
-            image::DynamicImage::new_rgba8(4096, 4096),
-        )
-    }
-
-    /// Create a new [`Atlas`] from an image.
-    ///
-    /// # Panics
-    /// * If the image is not 4096x4096 pixels.
-    /// * On unsupported image formats, but most formats are supported.
-    pub(crate) fn from_image(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        proxy: winit::event_loop::EventLoopProxy<app::CrateEvent<T>>,
-        image: image::DynamicImage,
-    ) -> Self {
-        if image.height() != 4096 || image.width() != 4096 {
-            panic!("Atlas must be 4096x4096 pixels");
-        }
-        let color_type = image.color();
-        assert!(color_type.bits_per_pixel() % 8 == 0);
-
         let id = ATLAS_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let texture = Texture::new(
+        let texture = Texture::new_array(
             std::borrow::Cow::Borrowed(std::any::type_name::<Self>()),
-            &device,
-            &queue,
-            &image,
+            device,
+            LAYER_WIDTH_PIXELS,
+            LAYER_COUNT as u32,
             &wgpu::SamplerDescriptor {
                 address_mode_u: wgpu::AddressMode::ClampToEdge,
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -410,18 +209,13 @@ impl<T> Atlas<T> {
             },
             wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
-            &[],
-        )
-        .unwrap();
-
-        let slot_states =
-            [[Slot::Free; TEX_SUBDIVS as usize]; TEX_SUBDIVS as usize];
+        );
 
         Self {
             texture,
-            grid_states: slot_states,
+            layers: [Slot::Free; LAYER_COUNT],
             proxy,
-            color_type,
+            queue: queue.clone(),
             id,
         }
     }
@@ -433,22 +227,15 @@ impl<T> Atlas<T> {
         self.id
     }
 
-    /// Returns true if the [`Atlas`] is full.
-    pub fn is_full(&self) -> bool {
-        for row in self.grid_states.iter() {
-            for slot in row.iter() {
-                if slot.is_free() {
-                    return false;
-                }
-            }
-        }
-
-        true
+    /// Iterate over all the allocatable [`Slot`]s in the [`Atlas`] (excludes
+    /// the reserved [`BLANK_LAYER`]).
+    fn slots(&self) -> impl Iterator<Item = &Slot> + '_ {
+        self.layers[..BLANK_LAYER as usize].iter()
     }
 
-    /// Iterate over all the [`Slot`]s in the [`Atlas`];
-    fn slots(&self) -> impl Iterator<Item = &Slot> + '_ {
-        self.grid_states.iter().flatten()
+    /// Returns true if the [`Atlas`] is full.
+    pub fn is_full(&self) -> bool {
+        self.slots().all(Slot::is_used)
     }
 
     /// Returns true if the [`Atlas`] is empty.
@@ -456,7 +243,8 @@ impl<T> Atlas<T> {
         self.slots().all(Slot::is_free)
     }
 
-    /// Iterate over the labels of all the [`SubTexture`]s in the [`Atlas`].
+    /// Iterate over the ids of all the leased [`SubTexture`]s in the
+    /// [`Atlas`].
     pub fn used_ids(&self) -> impl Iterator<Item = &SubTextureID> + '_ {
         self.slots().filter_map(|slot| match slot {
             Slot::Used { id } => Some(id),
@@ -464,125 +252,58 @@ impl<T> Atlas<T> {
         })
     }
 
-    /// Returns the bytes per pixel of the [`Atlas`].
-    pub fn bytes_per_pixel(&self) -> u8 {
-        let bpp = self.color_type.bits_per_pixel();
-        bpp as u8 / 8
-    }
-
-    /// Move a [`DynamicImage`] into the [`Atlas`]. This returns immediately.
+    /// Copy a [`DynamicImage`] into a free layer of the [`Atlas`] and return
+    /// the [`SubTexture`] leasing that layer. The write is scheduled on the
+    /// [`wgpu::Queue`] immediately, so the layer is renderable as soon as
+    /// this returns.
+    ///
+    /// The image is converted to RGBA8 and resized (crop-to-fill) to
+    /// 256x256 if it isn't already.
     pub fn put_image(
         &mut self,
         image: DynamicImage,
         label: Option<std::borrow::Cow<'static, str>>,
-    ) -> Result<SubTextureID, AllocationError<T>> {
-        let width = image.width();
-        let height = image.height();
+    ) -> Result<SubTexture<T>, AllocationError> {
+        let layer = self
+            .layers
+            .iter()
+            .take(BLANK_LAYER as usize)
+            .position(Slot::is_free)
+            .ok_or(AllocationError::CantFit)? as u8;
 
-        if width == 0
-            || height == 0
-            || width % SUBDIV_WIDTH_PIXELS != 0
-            || height % SUBDIV_WIDTH_PIXELS != 0
+        let id = SubTextureID {
+            atlas_id: self.id,
+            layer,
+        };
+        self.layers[layer as usize] = Slot::Used { id };
+
+        let sub_texture = SubTexture {
+            proxy: self.proxy.clone(),
+            id,
+            label,
+            armed: true,
+        };
+
+        let image = if image.width() != LAYER_WIDTH_PIXELS
+            || image.height() != LAYER_WIDTH_PIXELS
         {
-            panic!("Image must be a multiple of SUBDIV_WIDTH_PIXELSxSUBDIV_WIDTH_PIXELS pixels");
-        }
+            image.resize_to_fill(
+                LAYER_WIDTH_PIXELS,
+                LAYER_WIDTH_PIXELS,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            image
+        };
 
-        let width: u8 = (width / SUBDIV_WIDTH_PIXELS).try_into().unwrap();
-        let height: u8 = (height / SUBDIV_WIDTH_PIXELS).try_into().unwrap();
+        self.write_to_subtexture(&self.queue, &sub_texture, &image);
 
-        'row: for y in 0..TEX_SUBDIVS {
-            'col: for x in 0..TEX_SUBDIVS {
-                if self.grid_states[y as usize][x as usize].is_free() {
-                    // We found a free slot. Are all of the slots around it free
-                    // too?
-                    for yd in 0..height {
-                        if y + yd >= TEX_SUBDIVS {
-                            // This slot is out of bounds in the Y direction
-                            // which means x,y has no chance of fitting.
-                            return Err(AllocationError::CantFit);
-                        }
-                        for xd in 0..width {
-                            if x + xd >= TEX_SUBDIVS {
-                                // This slot is out of bounds in the x direction
-                                // so we should try the next row.
-                                continue 'row;
-                            }
-                            if !self.grid_states[(y + yd) as usize]
-                                [(x + xd) as usize]
-                                .is_free()
-                            {
-                                // This slot is not free. We should try the next
-                                // column.
-                                continue 'col;
-                            }
-                        }
-                    }
-
-                    // There are enough free slots around this slot to fit the
-                    // image.
-                    let id = SubTextureID::from_bbox(
-                        self.id,
-                        BBox::from_min_max(
-                            [x, y].into(),
-                            [x + width, y + height].into(),
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap();
-
-                    // Data races are impossible because we are not Sync so only
-                    // one thread can be calling this method at a time. The
-                    // SubTexture, however is Send and Sync, so it can be shared
-                    // between threads.
-                    for y in id.coords.min[1]..id.coords.max[1] {
-                        for x in id.coords.min[0]..id.coords.max[0] {
-                            self.grid_states[y as usize][x as usize] =
-                                Slot::Used { id };
-                        }
-                    }
-
-                    // Schedule the image to be copied to the GPU.
-                    SubTexture {
-                        id,
-                        label,
-                        proxy: self.proxy.clone(),
-                        armed: true,
-                    }
-                    .replace(image)?;
-
-                    // Return the identifier.
-                    return Ok(id);
-                }
-            }
-        }
-
-        // We couldn't find a free slot.
-        Err(AllocationError::CantFit)
+        Ok(sub_texture)
     }
 
-    /// [`Queue`] an upload of a [`DynamicImage`] to a [`SubTexture`] on a
-    /// [`Device`].
+    /// [`Queue`] an upload of a [`DynamicImage`] to a [`SubTexture`]'s layer.
+    /// The image must be 256x256; it is converted to RGBA8 if needed.
     ///
-    /// [`Device`]: wgpu::Device
-    /// [`DynamicImage`]: image::DynamicImage
-    /// [`Queue`]: wgpu::Queue
-    pub(crate) fn handle_subtexture_write(
-        &self,
-        queue: &wgpu::Queue,
-        sub_texture: SubTexture<T>,
-        image: image::DynamicImage,
-    ) -> Result<(), EventLoopClosed<app::CrateEvent<T>>> {
-        self.write_to_subtexture(queue, &sub_texture, &image);
-
-        self.proxy
-            .send_event(app::CrateEvent::SubTextureReady { sub_texture, image })
-    }
-
-    /// [`Queue`] an upload of a [`DynamicImage`] to a [`SubTexture`] on a
-    /// [`Device`] by reference.
-    ///
-    /// [`Device`]: wgpu::Device
-    /// [`DynamicImage`]: image::DynamicImage
     /// [`Queue`]: wgpu::Queue
     pub(crate) fn write_to_subtexture(
         &self,
@@ -595,121 +316,69 @@ impl<T> Atlas<T> {
             sub_texture.id.index()
         );
 
-        debug_assert_eq!(
-            image.color(),
-            self.color_type,
-            "Image color type must match the Atlas color type."
+        debug_assert_eq!(sub_texture.id.atlas_id, self.id);
+        assert_eq!(
+            (image.width(), image.height()),
+            (LAYER_WIDTH_PIXELS, LAYER_WIDTH_PIXELS),
+            "Image dimensions must match the Atlas layer dimensions."
         );
 
-        debug_assert_eq!(
-            image.height(),
-            sub_texture.height() as u32,
-            "Image height must match the SubTexture height."
-        );
+        // Borrow if the image is already RGBA8, convert otherwise.
+        let rgba: std::borrow::Cow<image::RgbaImage> = match image.as_rgba8() {
+            Some(rgba) => std::borrow::Cow::Borrowed(rgba),
+            None => std::borrow::Cow::Owned(image.to_rgba8()),
+        };
 
-        debug_assert_eq!(
-            image.as_bytes().len(),
-            sub_texture.width() as usize
-                * sub_texture.height() as usize
-                * self.bytes_per_pixel() as usize
-        );
-
-        // Schedule the image to be copied to the GPU. This does not block. Data
-        // copy begins immediately and is finished at the next `submit` call.
+        // Schedule the image to be copied to the GPU. This does not block.
+        // Data copy begins immediately and is finished at the next `submit`
+        // call.
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture.inner,
                 mip_level: 0,
-                origin: sub_texture.origin(),
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: sub_texture.id.layer as u32,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
-            &image.as_bytes(),
+            rgba.as_raw(),
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(
-                    sub_texture.width() * self.bytes_per_pixel() as u32,
-                ),
-                rows_per_image: Some(sub_texture.height()),
-                // rows_per_image: None,
+                bytes_per_row: Some(LAYER_WIDTH_PIXELS * 4),
+                rows_per_image: Some(LAYER_WIDTH_PIXELS),
             },
-            sub_texture.extent_3d(),
+            wgpu::Extent3d {
+                width: LAYER_WIDTH_PIXELS,
+                height: LAYER_WIDTH_PIXELS,
+                depth_or_array_layers: 1,
+            },
         );
     }
 
-    /// Free a [`SubTexture`]. All [`SubTexture`]s must return here before the
-    /// program exits and the [`Atlas`] is dropped or a panic will occur.
+    /// Return a leased layer to the [`Atlas`] for reuse. [`App`] calls this
+    /// on [`SubTextureReleased`], which [`SubTexture`]s send on drop — call
+    /// it directly only to reclaim a layer without waiting on the event loop.
     ///
     /// # Panics
     ///
     /// * If the [`SubTexture`] is not owned by this [`Atlas`].
     ///
-    /// [`Atlas::handle_event`] will call this automatically on
-    /// [`SubTextureReleased`].
-    ///
-    /// [`SubTextureReleased`]: crate::app::AppEvent::SubTextureReleased
+    /// [`App`]: crate::app::App
+    /// [`SubTextureReleased`]: crate::app::CrateEvent::SubTextureReleased
     pub fn free(&mut self, mut sub_texture: SubTexture<T>) {
         assert_eq!(sub_texture.id.atlas_id, self.id);
+        // Disarm so the drop at the end of this scope doesn't send a
+        // (redundant) release event.
         sub_texture.armed = false;
         let id = sub_texture.id;
 
-        for x in id.coords.min[0]..id.coords.max[0] {
-            for y in id.coords.min[1]..id.coords.max[1] {
-                // If this triggers, we've made a mistake in reasoning about
-                // concurrency. This is not really a double free, but it is
-                // a memory safety issue becuase we could be writing to a slot
-                // that is being used by another thread (if we shared the
-                // atlas between threads, which we don't)
-                debug_assert!(
-                    self.grid_states[y as usize][x as usize]
-                        == Slot::Used { id },
-                    "Attempted double free in Atlas."
-                );
-                self.grid_states[y as usize][x as usize] = Slot::Free;
-            }
-        }
-    }
-
-    /// Handle an [`AppEvent`]. It is recommended to call this from the main
-    /// loop to avoid a panic.
-    ///
-    /// * In the case of a [`SubTextureWrite`], the image is copied to the GPU.
-    /// * In the case of a [`SubTextureReleased`], the [`SubTexture`] is freed.
-    ///
-    /// # Panics
-    /// If the event is not:
-    /// * [`SubTextureWrite`]
-    /// * [`SubTextureReleased`]
-    ///
-    /// [`SubTextureWrite`]: crate::app::AppEvent::SubTextureWrite
-    /// [`SubTextureReleased`]: crate::app::AppEvent::SubTextureReleased
-    pub(crate) fn handle_event(
-        &mut self,
-        queue: &wgpu::Queue,
-        event: app::CrateEvent<T>,
-    ) {
-        match event {
-            app::CrateEvent::SubTextureWrite { sub_texture, image } => {
-                self.handle_subtexture_write(queue, sub_texture, image).ok();
-            }
-            app::CrateEvent::SubTextureReleased { sub_texture } => {
-                self.free(sub_texture);
-            }
-            _ => panic!("Unexpected event in Atlas::handle_event"),
-        }
-    }
-}
-
-impl<T> Drop for Atlas<T> {
-    /// This enforces the invariant that all [`SubTexture`]s are returned to the
-    /// [`Atlas`] before it is dropped.
-    fn drop(&mut self) {
-        if !self.is_empty() {
-            let missing = self
-                .used_ids()
-                .map(|id| format!("{:?}", id.coords))
-                .collect::<Vec<_>>();
-            panic!("Atlas dropped without all SubTextures being freed first. This is a logic error in the program. Textures missing:\n{:#?}",
-            missing);
-        }
+        // If this triggers, a release event was double-handled somehow.
+        debug_assert!(
+            self.layers[id.layer as usize] == Slot::Used { id },
+            "Attempted double free in Atlas."
+        );
+        self.layers[id.layer as usize] = Slot::Free;
     }
 }

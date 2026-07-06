@@ -174,7 +174,7 @@ pub(crate) mod primitives {
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
-                        data: [0.0, 1.0 / 16.0],
+                        data: [0.0, 1.0],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                 },
@@ -186,7 +186,7 @@ pub(crate) mod primitives {
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
-                        data: [1.0 / 16.0, 1.0 / 16.0],
+                        data: [1.0, 1.0],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                 },
@@ -198,7 +198,7 @@ pub(crate) mod primitives {
                         state: std::marker::PhantomData::<state::Good>,
                     },
                     uv_coords: vec2 {
-                        data: [1.0 / 16.0, 0.0],
+                        data: [1.0, 0.0],
                         state: std::marker::PhantomData::<state::Good>,
                     },
                 },

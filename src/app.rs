@@ -72,27 +72,9 @@ pub(crate) enum CrateEvent<T: 'static> {
         /// The label for the image. This is used for debugging.
         label: Cow<'static, str>,
     },
-    /// An [`atlas::SubTexture`] has been freed. It may be reused or sent to the
-    /// [`atlas::Atlas`] for reuse. A SubTexture may not be dropped or it will
-    /// cause a panic, so you must call [`atlas::SubTexture::release`] when you
-    /// are done with it. It is easiest to just store these in a [`Vec`].
+    /// An [`atlas::SubTexture`] lease has been dropped. [`App`] handles this
+    /// by returning the layer to the [`atlas::Atlas`] for reuse.
     SubTextureReleased { sub_texture: atlas::SubTexture<T> },
-    /// [`App`] handles this by routing it to the [`atlas::Atlas`].
-    SubTextureWrite {
-        /// The [`atlas::SubTexture`] that will be written to.
-        sub_texture: atlas::SubTexture<T>,
-        /// The image to write to the [`atlas::SubTexture`].
-        image: image::DynamicImage,
-    },
-    /// [`SubTexture`] has been loaded. This is sent from the [`atlas::Atlas`]
-    /// when a [`SubTexture`] has sucessfully written to.
-    SubTextureReady {
-        /// The [`atlas::SubTexture`] that was written to.
-        sub_texture: atlas::SubTexture<T>,
-        /// The [`image::DynamicImage`] that was copied to the
-        /// [`atlas::SubTexture`].
-        image: image::DynamicImage,
-    },
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg(feature = "command")]
     /// Launch a command.
@@ -258,15 +240,8 @@ impl<T> AppState<T> {
             } => {
                 window.menu_screen.on_image_loaded(index, image, label);
             }
-            CrateEvent::SubTextureReleased { .. }
-            | CrateEvent::SubTextureWrite { .. } => {
-                window
-                    .menu_screen
-                    .atlas
-                    .handle_event(&window.queue, crate_event);
-            }
-            CrateEvent::SubTextureReady { sub_texture, image } => {
-                window.menu_screen.on_sub_texture_ready(sub_texture, image);
+            CrateEvent::SubTextureReleased { sub_texture } => {
+                window.menu_screen.atlas.free(sub_texture);
             }
             CrateEvent::Stroke { device_id, stroke } => {
                 // This can never infinite loop because this function call can
@@ -546,19 +521,16 @@ impl<T> App<T> {
                             &mut self.state.ephemeral.background,
                         );
 
-                        if !elwt.exiting() {
-                            // Update background.
+                        // Update background. The subtexture is `None` until
+                        // the events queued at construction have been
+                        // processed, and after exit has begun; in both cases
+                        // there is nothing to upload to.
+                        if let Some(sub_texture) =
+                            self.window.menu_screen.background_sub_texture()
+                        {
                             self.state.ephemeral.background.handle_update(
                                 &self.window.queue,
-                                // If exit has been triggered, the subtexture may
-                                // not exist and this call will cause a panic. This
-                                // is why we check to see if Exit has been triggered
-                                // before calling... This could be designed better.
-                                // FIXME: find a better way to do this.
-                                &self
-                                    .window
-                                    .menu_screen
-                                    .background_sub_texture(),
+                                sub_texture,
                                 &self.window.menu_screen.atlas,
                             );
                         }

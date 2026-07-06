@@ -40,13 +40,14 @@ struct VertexInput {
 struct InstanceInput {
     @location(2) color: vec4<f32>,
     @location(3) offset_x_y: vec2<f32>,
-    @location(4) offset_uv: vec2<f32>,
+    @location(4) layer: u32,
 };
 
 struct VertexOutput {
     @builtin(position) p: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) layer: u32,
 };
 
 // TODO: Inline the geometry. We can cut out a bunch of code in the app logic if
@@ -78,17 +79,20 @@ fn vs_main(
 ) -> VertexOutput {
     var out: VertexOutput;
 
-    // UV coords are the in's UV coords plus the instance's offset.
-    out.uv = in.uv + instance.offset_uv;
+    // Each instance samples its own layer of the atlas array texture.
+    out.uv = in.uv;
+    out.layer = instance.layer;
 
     // The plane is 1x1. The top left coordinate of the tile is at origin (0,0).
     // `in.p.x * window.edge_length` scales so the tile is edge_length
     // * edge_length.
     if in.instance_index == u32(0) {
-        // The first instance is the background. It is drawn behind everything.
+        // The first instance is the background. It is drawn behind everything
+        // and always samples layer 0 of the atlas.
         // TODO: find a better way to do this. A separate shader is one way, but
         // this way there is only one shader and only one pass. There doesn't
         // seem to be a performance hit, but it's kind of weird.
+        out.layer = 0u;
         switch in.vertex_index {
             case 0u: {
                 out.p.x = -1.0;
@@ -136,13 +140,13 @@ fn vs_main(
 // Fragment shader
 
 @group(1) @binding(0)
-var t_diffuse: texture_2d<f32>;
+var t_diffuse: texture_2d_array<f32>;
 @group(1) @binding(1)
 var s_diffuse: sampler;
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    var sample = textureSample(t_diffuse, s_diffuse, in.uv);
+    var sample = textureSample(t_diffuse, s_diffuse, in.uv, in.layer);
 
     sample += in.color;
 

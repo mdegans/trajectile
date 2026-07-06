@@ -146,8 +146,8 @@ pub struct Instance {
     pub color: vec4<f32>,
     /// X, Y offset for the tile. The transform is applied in the vertex shader.
     pub offset_x_y: vec2<f32>,
-    /// UV offset for the tile.
-    pub offset_u_v: vec2<f32>,
+    /// The layer of the atlas array texture to sample.
+    pub layer: u32,
 }
 
 impl Default for Instance {
@@ -162,15 +162,12 @@ impl Default for Instance {
                 data: [-2.0, -2.0],
                 state: PhantomData,
             },
-            offset_u_v: vec2 {
-                data: [0.0, 0.0],
-                state: PhantomData,
-            },
+            layer: crate::model::texture::atlas::BLANK_LAYER as u32,
         }
     }
 }
 
-const_assert_eq!(std::mem::size_of::<Instance>(), 32);
+const_assert_eq!(std::mem::size_of::<Instance>(), 28);
 const_assert_eq!(std::mem::align_of::<Instance>(), 4);
 const_assert_eq!(Instance::VERTEX_ATTRIBUTES.len(), 3);
 
@@ -192,12 +189,12 @@ impl HasVertexAttributes for Instance {
             shader_location: 3,
             format: vec2::<f32>::FORMAT,
         },
-        // Offset U/V
+        // Atlas layer
         wgpu::VertexAttribute {
             offset: std::mem::size_of::<vec4<f32>>() as wgpu::BufferAddress
                 + std::mem::size_of::<vec2<f32>>() as wgpu::BufferAddress,
             shader_location: 4,
-            format: vec2::<f32>::FORMAT,
+            format: wgpu::VertexFormat::Uint32,
         },
     ];
 }

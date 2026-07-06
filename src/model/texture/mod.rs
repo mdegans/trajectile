@@ -144,4 +144,45 @@ impl Texture {
             view,
         })
     }
+
+    /// Create a square RGBA8 sRGB array texture with `layers` layers of
+    /// `size` x `size` pixels. All layers start zero-initialized (transparent
+    /// black); write to them with [`wgpu::Queue::write_texture`].
+    pub fn new_array(
+        label: std::borrow::Cow<'static, str>,
+        device: &wgpu::Device,
+        size: u32,
+        layers: u32,
+        sampler_descriptor: &wgpu::SamplerDescriptor,
+        usage: wgpu::TextureUsages,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label.as_ref()),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage,
+            view_formats: &[],
+        });
+
+        let sampler = device.create_sampler(sampler_descriptor);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some(label.as_ref()),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+
+        Self {
+            label,
+            inner: texture,
+            sampler,
+            view,
+        }
+    }
 }
