@@ -16,7 +16,7 @@ use winit::{
 };
 
 use crate::{
-    menu::{self, Menu, MenuScreen},
+    menu::{Menu, MenuScreen},
     model::{
         material::{Material, TileMaterial},
         mesh::{self, HasIndexFormat},
@@ -130,7 +130,7 @@ impl<T: 'static> Window<T> {
         // # Safety
         //
         // The surface needs to live as long as the window that created it.
-        // State owns the window so this should be safe.
+        // Window owns the winit window so this should be safe.
         let surface =
             unsafe { instance.create_surface(&winit_window) }.unwrap();
 
